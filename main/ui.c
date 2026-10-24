@@ -136,13 +136,7 @@ static bool detectar_toque_unico(uint16_t *tx, uint16_t *ty) {
 // =========================================================================
 
 static void dibujar_bitmap16(uint16_t x, uint16_t y, const uint16_t *bmp, uint8_t scale, uint16_t color, uint16_t bg) {
-    for (int row = 0; row < 16; row++) {
-        uint16_t bits = bmp[row];
-        for (int col = 0; col < 16; col++) {
-            uint16_t px_color = (bits & (0x8000 >> col)) ? color : bg;
-            lcd_draw_rect_fill(s_spi, x + (col * scale), y + (row * scale), scale, scale, px_color);
-        }
-    }
+    lcd_draw_bitmap16(s_spi, x, y, bmp, scale, color, bg);
 }
 
 static void dibujar_barra_estado_daemon(uint16_t color_linea) {
