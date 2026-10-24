@@ -1,5 +1,7 @@
 #include "ui.h"
 #include "touch.h"
+#include "wifi_audit.h"
+#include <stdio.h>
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -8,6 +10,11 @@
 
 typedef enum {
     ESTADO_MENU_PRINCIPAL,
+    ESTADO_SUBMENU_WIFI,
+    ESTADO_SUBMENU_TRAFFIC,
+    ESTADO_WIFI_FINDER,
+    ESTADO_WIFI_SNIFFER,
+    ESTADO_WIFI_DEAUTH,
     ESTADO_EJECUTANDO,
     ESTADO_SUBMENU_TACTIL,
     ESTADO_TEST_DIBUJO,
@@ -21,17 +28,31 @@ typedef struct {
 
 #define TOTAL_PRINCIPAL 4
 static const item_menu_t menu_principal[TOTAL_PRINCIPAL] = {
-    { "1. ESCANEO RED",   COLOR_CYAN },
-    { "2. AUDITORIA BLE",  COLOR_MAGENTA },
-    { "3. MONITOR SPI",    COLOR_VERDE },
-    { "4. MODO TACTIL",    COLOR_AMARILLO }
+    { "1. WIFI",    COLOR_CYAN },
+    { "2. BLE AUDIT",  COLOR_MAGENTA },
+    { "3. SPI MONITOR ",    COLOR_VERDE },
+    { "4. SETTINGS",    COLOR_AMARILLO }
 };
 
-#define TOTAL_SUBMENU 3
-static const item_menu_t submenu_tactil[TOTAL_SUBMENU] = {
-    { "1. DIBUJAR",       COLOR_CYAN },
-    { "2. CALIBRAR",      COLOR_AMARILLO },
-    { "3. VOLVER",        COLOR_GRIS_CLARO }
+#define TOTAL_SUB_WIFI 3
+static const item_menu_t submenu_wifi[TOTAL_SUB_WIFI] = {
+    { "1. NET FINDER",     COLOR_CYAN },
+    { "2. TRAFFIC",        COLOR_VERDE },
+    { "3. RETURN",         COLOR_GRIS_CLARO }
+};
+
+#define TOTAL_SUB_TRAFFIC 3
+static const item_menu_t submenu_traffic[TOTAL_SUB_TRAFFIC] = {
+    { "1. SNIFFER",        COLOR_CYAN },
+    { "2. DEAUTH DETECT",  COLOR_ROJO },
+    { "3. RETURN",         COLOR_GRIS_CLARO }
+};
+
+#define TOTAL_SUB_TACTIL 3
+static const item_menu_t submenu_tactil[TOTAL_SUB_TACTIL] = {
+    { "1. DRAW",        COLOR_CYAN },
+    { "2. CALIBRATE",       COLOR_AMARILLO },
+    { "3. RETURN",         COLOR_GRIS_CLARO }
 };
 
 #define ITEM_X        15
@@ -43,10 +64,13 @@ static const item_menu_t submenu_tactil[TOTAL_SUBMENU] = {
 static spi_device_handle_t s_spi;
 static QueueHandle_t s_cola;
 
+static red_auditada_t s_redes[MAX_REDES_WIFI];
+static int s_total_redes = 0;
+
 static void dibujar_cabecera(const char *titulo, uint16_t color_linea) {
     lcd_draw_rect_fill(s_spi, 0, 0, LCD_WIDTH, 45, COLOR_GRIS_OSC);
     lcd_draw_rect_fill(s_spi, 0, 43, LCD_WIDTH, 2, color_linea);
-    lcd_draw_string(s_spi, 42, 15, titulo, COLOR_BLANCO, COLOR_GRIS_OSC, 2);
+    lcd_draw_string(s_spi, 16, 15, titulo, COLOR_BLANCO, COLOR_GRIS_OSC, 2);
 }
 
 static void dibujar_tarjeta(const item_menu_t *items, int index, bool seleccionada) {
@@ -62,7 +86,7 @@ static void dibujar_tarjeta(const item_menu_t *items, int index, bool selecciona
 
     if (seleccionada) {
         lcd_draw_rect_fill(s_spi, ITEM_X, y, ITEM_W, 2, border_color);
-        lcd_draw_rect_fill(s_spi, ITEM_X, y + ITEM_H - 2, ITEM_W, 2, border_color);
+        lcd_draw_rect_fill(s_spi, y + ITEM_H - 2 < LCD_HEIGHT ? ITEM_X : 0, y + ITEM_H - 2, ITEM_W, 2, border_color);
         lcd_draw_rect_fill(s_spi, ITEM_X + ITEM_W - 2, y, 2, ITEM_H, border_color);
     } else {
         lcd_draw_rect_fill(s_spi, ITEM_X + barra_ancho, y, ITEM_W - barra_ancho, 2, COLOR_NEGRO);
@@ -70,7 +94,7 @@ static void dibujar_tarjeta(const item_menu_t *items, int index, bool selecciona
         lcd_draw_rect_fill(s_spi, ITEM_X + ITEM_W - 2, y, 2, ITEM_H, COLOR_NEGRO);
     }
 
-    lcd_draw_string(s_spi, ITEM_X + 20, y + 17, items[index].titulo, text_color, bg_color, 2);
+    lcd_draw_string(s_spi, ITEM_X + 16, y + 17, items[index].titulo, text_color, bg_color, 2);
 }
 
 static void render_menu_completo(const item_menu_t *items, int total, int seleccionado, const char *cabecera, uint16_t color) {
@@ -80,6 +104,203 @@ static void render_menu_completo(const item_menu_t *items, int total, int selecc
         dibujar_tarjeta(items, i, (i == seleccionado));
     }
 }
+
+// =========================================================================
+// 1. VISTA: NETWORK FINDER
+// =========================================================================
+
+static uint16_t obtener_color_riesgo(nivel_riesgo_t riesgo) {
+    if (riesgo == RIESGO_ALTO)  return COLOR_ROJO;
+    if (riesgo == RIESGO_MEDIO) return COLOR_AMARILLO;
+    return COLOR_VERDE;
+}
+
+static void render_lista_wifi(int seleccion) {
+    char buf_cabecera[32];
+    snprintf(buf_cabecera, sizeof(buf_cabecera), "REDES VISTAS: %d", s_total_redes);
+    dibujar_cabecera(buf_cabecera, COLOR_CYAN);
+
+    if (s_total_redes == 0) {
+        lcd_draw_rect_fill(s_spi, 0, 46, LCD_WIDTH, 250, COLOR_NEGRO);
+        lcd_draw_string(s_spi, 20, 140, "SIN REDES CERCANAS", COLOR_ROJO, COLOR_NEGRO, 2);
+        lcd_draw_string(s_spi, 25, 302, "CLICK PARA VOLVER", COLOR_GRIS_CLARO, COLOR_NEGRO, 1);
+        return;
+    }
+
+    int pagina_inicio = (seleccion / 4) * 4;
+
+    for (int slot = 0; slot < 4; slot++) {
+        int idx = pagina_inicio + slot;
+        uint16_t y = 54 + (slot * 60);
+
+        if (idx >= s_total_redes) {
+            lcd_draw_rect_fill(s_spi, 10, y, 220, 54, COLOR_NEGRO);
+            continue;
+        }
+
+        bool activa = (idx == seleccion);
+        uint16_t color_seg = obtener_color_riesgo(s_redes[idx].riesgo);
+        uint16_t bg = activa ? COLOR_GRIS_OSC : COLOR_NEGRO;
+
+        lcd_draw_rect_fill(s_spi, 10, y, 220, 54, bg);
+        lcd_draw_rect_fill(s_spi, 10, y, activa ? 8 : 4, 54, color_seg);
+
+        if (activa) {
+            lcd_draw_rect_fill(s_spi, 10, y, 220, 2, COLOR_CYAN);
+            lcd_draw_rect_fill(s_spi, 10, y + 52, 220, 2, COLOR_CYAN);
+            lcd_draw_rect_fill(s_spi, 228, y, 2, 54, COLOR_CYAN);
+        }
+
+        char ssid_corto[16];
+        snprintf(ssid_corto, sizeof(ssid_corto), "%.15s", s_redes[idx].ssid);
+        lcd_draw_string(s_spi, 24, y + 8, ssid_corto, activa ? COLOR_BLANCO : COLOR_GRIS_CLARO, bg, 2);
+
+        char info_linea[40];
+        snprintf(info_linea, sizeof(info_linea), "CH:%02d  %ddBm  [%s]",
+                 (int)s_redes[idx].canal, (int)s_redes[idx].rssi, s_redes[idx].seguridad_txt);
+        lcd_draw_string(s_spi, 24, y + 34, info_linea, color_seg, bg, 1);
+    }
+
+    lcd_draw_rect_fill(s_spi, 0, 296, LCD_WIDTH, 24, COLOR_NEGRO);
+    lcd_draw_string(s_spi, 18, 302, "GIRO: MOVER | CLICK: SALIR", COLOR_GRIS_CLARO, COLOR_NEGRO, 1);
+}
+
+static void ejecutar_escaneo_wifi_ui(void) {
+    lcd_fill_color(s_spi, COLOR_NEGRO);
+    dibujar_cabecera("NET FINDER", COLOR_CYAN);
+    lcd_draw_string(s_spi, 20, 130, "ESCANEANDO...", COLOR_CYAN, COLOR_NEGRO, 2);
+    lcd_draw_string(s_spi, 20, 165, "CANALES 1 AL 13", COLOR_GRIS_CLARO, COLOR_NEGRO, 2);
+
+    s_total_redes = wifi_audit_escanear(s_redes, MAX_REDES_WIFI);
+
+    lcd_fill_color(s_spi, COLOR_NEGRO);
+    render_lista_wifi(0);
+}
+
+// =========================================================================
+// 2. VISTA: SNIFFER DE TRÁFICO POR CANAL (MODO PROMISCUO)
+// =========================================================================
+
+static void iniciar_pantalla_sniffer(void) {
+    lcd_fill_color(s_spi, COLOR_NEGRO);
+    dibujar_cabecera("WIFI SNIFFER", COLOR_CYAN);
+
+    // Línea base del gráfico de barras
+    lcd_draw_rect_fill(s_spi, 10, 250, 220, 2, COLOR_GRIS_CLARO);
+
+    // Numeración de canales (1..13) en el eje X
+    for (int ch = 1; ch <= 13; ch++) {
+        uint16_t x = 12 + ((ch - 1) * 16);
+        char num_str[4];
+        snprintf(num_str, sizeof(num_str), "%d", ch);
+        lcd_draw_string(s_spi, x, 256, num_str, COLOR_GRIS_CLARO, COLOR_NEGRO, 1);
+    }
+
+    lcd_draw_string(s_spi, 12, 302, "GIRO: CANAL | CLICK: SALIR", COLOR_GRIS_CLARO, COLOR_NEGRO, 1);
+}
+
+static void actualizar_pantalla_sniffer(uint8_t canal_fijo, uint8_t canal_actual) {
+    stats_monitor_t stats;
+    wifi_monitor_obtener_stats(&stats, false);
+
+    char linea_sup[40];
+    if (canal_fijo == 0) {
+        snprintf(linea_sup, sizeof(linea_sup), "MODO: AUTO (CH %02d)  ", (int)canal_actual);
+    } else {
+        snprintf(linea_sup, sizeof(linea_sup), "MODO: FIJO EN CH %02d ", (int)canal_fijo);
+    }
+    lcd_draw_string(s_spi, 15, 55, linea_sup, COLOR_AMARILLO, COLOR_NEGRO, 1);
+
+    char linea_pkts[40];
+    snprintf(linea_pkts, sizeof(linea_pkts), "PKTS: %-7lu RSSI: %ddBm  ",
+             (unsigned long)stats.total_pkts, (int)stats.ultimo_rssi);
+    lcd_draw_string(s_spi, 15, 72, linea_pkts, COLOR_BLANCO, COLOR_NEGRO, 1);
+
+    // Encontrar máximo para auto-escalar las barras (altura máx 140 px)
+    uint32_t max_val = 20;
+    for (int ch = 1; ch <= 13; ch++) {
+        if (stats.pkts_por_canal[ch] > max_val) {
+            max_val = stats.pkts_por_canal[ch];
+        }
+    }
+
+    for (int ch = 1; ch <= 13; ch++) {
+        uint16_t x = 12 + ((ch - 1) * 16);
+        uint16_t h = (uint16_t)((stats.pkts_por_canal[ch] * 140) / max_val);
+        if (h > 140) h = 140;
+
+        // Borrar parte superior vacía de la columna y pintar barra actual
+        if (140 - h > 0) {
+            lcd_draw_rect_fill(s_spi, x, 108, 12, 140 - h, COLOR_NEGRO);
+        }
+        if (h > 0) {
+            uint16_t bar_color = (ch == canal_actual) ? COLOR_CYAN : COLOR_VERDE;
+            if (stats.pkts_por_canal[ch] > (max_val * 3) / 4) {
+                bar_color = COLOR_MAGENTA;
+            }
+            lcd_draw_rect_fill(s_spi, x, 248 - h, 12, h, bar_color);
+        }
+    }
+}
+
+// =========================================================================
+// 3. VISTA: DETECTOR DE ATAQUES DEAUTH (IDS DEFENSIVO)
+// =========================================================================
+
+static void iniciar_pantalla_deauth(void) {
+    lcd_fill_color(s_spi, COLOR_NEGRO);
+    dibujar_cabecera("DEAUTH DETECT", COLOR_ROJO);
+    lcd_draw_string(s_spi, 25, 302, "CLICK PARA SALIR", COLOR_GRIS_CLARO, COLOR_NEGRO, 1);
+}
+
+static void actualizar_pantalla_deauth(uint8_t canal_actual, uint32_t *pico_deauth) {
+    stats_monitor_t stats;
+    // Leemos y reiniciamos la ventana para medir tramas maliciosas por intervalo
+    wifi_monitor_obtener_stats(&stats, true);
+
+    if (stats.deauth_ventana > *pico_deauth) {
+        *pico_deauth = stats.deauth_ventana;
+    }
+
+    bool bajo_ataque = (stats.deauth_ventana >= 2);
+    uint16_t color_estado = bajo_ataque ? COLOR_ROJO : COLOR_VERDE;
+
+    // Caja de estado principal
+    lcd_draw_rect_fill(s_spi, 15, 60, 210, 65, COLOR_GRIS_OSC);
+    lcd_draw_rect_fill(s_spi, 15, 60, 210, 4, color_estado);
+
+    if (bajo_ataque) {
+        lcd_draw_string(s_spi, 28, 75, "ALERTA DEAUTH", COLOR_ROJO, COLOR_GRIS_OSC, 2);
+        lcd_draw_string(s_spi, 28, 102, "ATAQUE ACTIVO EN AIRE", COLOR_BLANCO, COLOR_GRIS_OSC, 1);
+    } else {
+        lcd_draw_string(s_spi, 35, 75, "ESTADO: OK   ", COLOR_VERDE, COLOR_GRIS_OSC, 2);
+        lcd_draw_string(s_spi, 28, 102, "MONITORIZANDO AIRE...", COLOR_GRIS_CLARO, COLOR_GRIS_OSC, 1);
+    }
+
+    char buf_ch[40];
+    snprintf(buf_ch, sizeof(buf_ch), "BARRIENDO CANAL: %02d   ", (int)canal_actual);
+    lcd_draw_string(s_spi, 20, 148, buf_ch, COLOR_CYAN, COLOR_NEGRO, 1);
+
+    char buf_tot[40];
+    snprintf(buf_tot, sizeof(buf_tot), "DEAUTHS CAZADOS: %-6lu", (unsigned long)stats.deauth_total);
+    lcd_draw_string(s_spi, 20, 175, buf_tot, stats.deauth_total > 0 ? COLOR_AMARILLO : COLOR_BLANCO, COLOR_NEGRO, 1);
+
+    char buf_ult[40];
+    if (stats.ultimo_canal_deauth > 0) {
+        snprintf(buf_ult, sizeof(buf_ult), "ULTIMO ATAQUE:   CH %02d ", (int)stats.ultimo_canal_deauth);
+    } else {
+        snprintf(buf_ult, sizeof(buf_ult), "ULTIMO ATAQUE:   NINGUNO");
+    }
+    lcd_draw_string(s_spi, 20, 200, buf_ult, COLOR_GRIS_CLARO, COLOR_NEGRO, 1);
+
+    char buf_pkts[40];
+    snprintf(buf_pkts, sizeof(buf_pkts), "PAQUETES VISTOS: %-7lu", (unsigned long)stats.total_pkts);
+    lcd_draw_string(s_spi, 20, 225, buf_pkts, COLOR_GRIS_CLARO, COLOR_NEGRO, 1);
+}
+
+// =========================================================================
+// PANTALLAS AUXILIARES Y TÁCTIL
+// =========================================================================
 
 static void mostrar_pantalla_ejecucion(int index) {
     lcd_fill_color(s_spi, COLOR_NEGRO);
@@ -101,19 +322,15 @@ static void mostrar_pantalla_dibujo(void) {
 }
 
 static void dibujar_diana(uint16_t cx, uint16_t cy, uint16_t color) {
-    // Cruz centrada de 15x15 px
     lcd_draw_rect_fill(s_spi, cx - 7, cy - 1, 15, 3, color);
     lcd_draw_rect_fill(s_spi, cx - 1, cy - 7, 3, 15, color);
-    // Cuadrado central de 3x3
     lcd_draw_rect_fill(s_spi, cx - 1, cy - 1, 3, 3, COLOR_BLANCO);
 }
 
-// Rutina asistida de calibración
 static void ejecutar_calibracion_tactil(void) {
     uint16_t raw_ax = 0, raw_ay = 0;
     uint16_t raw_bx = 0, raw_by = 0;
 
-    // --- PASO 1: Diana Superior Izquierda ---
     lcd_fill_color(s_spi, COLOR_NEGRO);
     lcd_draw_rect_fill(s_spi, 0, 0, LCD_WIDTH, 35, COLOR_GRIS_OSC);
     lcd_draw_rect_fill(s_spi, 0, 33, LCD_WIDTH, 2, COLOR_AMARILLO);
@@ -123,17 +340,14 @@ static void ejecutar_calibracion_tactil(void) {
     lcd_draw_string(s_spi, 30, 165, "DE LA DIANA", COLOR_BLANCO, COLOR_NEGRO, 2);
     dibujar_diana(CAL_P1_X, CAL_P1_Y, COLOR_AMARILLO);
 
-    // Esperar toque estable
     while (!touch_read_raw(&raw_ax, &raw_ay)) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
-    // Esperar a que se retire el contacto
     while (gpio_get_level(TOUCH_PIN_IRQ) == 0) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     vTaskDelay(pdMS_TO_TICKS(200));
 
-    // --- PASO 2: Diana Inferior Derecha ---
     lcd_fill_color(s_spi, COLOR_NEGRO);
     lcd_draw_rect_fill(s_spi, 0, 0, LCD_WIDTH, 35, COLOR_GRIS_OSC);
     lcd_draw_rect_fill(s_spi, 0, 33, LCD_WIDTH, 2, COLOR_CYAN);
@@ -151,17 +365,14 @@ static void ejecutar_calibracion_tactil(void) {
     }
     vTaskDelay(pdMS_TO_TICKS(200));
 
-    // Registrar los nuevos parámetros calculados
     touch_set_calibration(raw_ax, raw_ay, raw_bx, raw_by);
 
-    // Mensaje de éxito
     lcd_fill_color(s_spi, COLOR_NEGRO);
     lcd_draw_rect_fill(s_spi, 0, 0, LCD_WIDTH, 35, COLOR_VERDE);
     lcd_draw_string(s_spi, 30, 10, "CALIBRADO OK", COLOR_NEGRO, COLOR_VERDE, 2);
     lcd_draw_string(s_spi, 30, 130, "DATOS GUARDADOS", COLOR_VERDE, COLOR_NEGRO, 2);
     lcd_draw_string(s_spi, 25, 260, "CLICK PARA SALIR", COLOR_GRIS_CLARO, COLOR_NEGRO, 1);
 
-    // Esperar confirmación con clic del encoder para salir
     accion_encoder_t ev;
     while (1) {
         if (xQueueReceive(s_cola, &ev, portMAX_DELAY) == pdTRUE) {
@@ -170,88 +381,222 @@ static void ejecutar_calibracion_tactil(void) {
     }
 }
 
+// =========================================================================
+// TAREA PRINCIPAL DE INTERFAZ Y MÁQUINA DE ESTADOS
+// =========================================================================
+
 static void tarea_interfaz(void *pvParameters) {
     accion_encoder_t accion;
     estado_ui_t estado_actual = ESTADO_MENU_PRINCIPAL;
-    int opcion_principal = 0;
-    int opcion_submenu = 0;
 
-    render_menu_completo(menu_principal, TOTAL_PRINCIPAL, opcion_principal, "AUDITOR ESP32", COLOR_CYAN);
+    int op_principal = 0;
+    int op_sub_wifi = 0;
+    int op_sub_traffic = 0;
+    int op_sub_tactil = 0;
+    int op_lista_wifi = 0;
+
+    // Variables de control para el modo monitor
+    uint8_t canal_fijo_sniffer = 0; // 0 = AUTO (salto automático), 1..13 = Canal fijo
+    uint8_t canal_hopping = 1;
+    uint32_t pico_deauth = 0;
+
+    render_menu_completo(menu_principal, TOTAL_PRINCIPAL, op_principal, "AUDITOR ESP32", COLOR_CYAN);
 
     while (1) {
-        TickType_t wait_time = (estado_actual == ESTADO_TEST_DIBUJO) ? pdMS_TO_TICKS(15) : portMAX_DELAY;
+        TickType_t wait_time = portMAX_DELAY;
+        if (estado_actual == ESTADO_TEST_DIBUJO) {
+            wait_time = pdMS_TO_TICKS(15);
+        } else if (estado_actual == ESTADO_WIFI_SNIFFER || estado_actual == ESTADO_WIFI_DEAUTH) {
+            wait_time = pdMS_TO_TICKS(200);
+        }
 
         if (xQueueReceive(s_cola, &accion, wait_time) == pdTRUE) {
-            
-            // --- NAVEGACIÓN MENÚ PRINCIPAL ---
+
+            // --- 1. MENÚ PRINCIPAL ---
             if (estado_actual == ESTADO_MENU_PRINCIPAL) {
-                int ant = opcion_principal;
+                int ant = op_principal;
                 if (accion == ACCION_DERECHA) {
-                    opcion_principal = (opcion_principal + 1) % TOTAL_PRINCIPAL;
+                    op_principal = (op_principal + 1) % TOTAL_PRINCIPAL;
                 } else if (accion == ACCION_IZQUIERDA) {
-                    opcion_principal = (opcion_principal - 1 + TOTAL_PRINCIPAL) % TOTAL_PRINCIPAL;
+                    op_principal = (op_principal - 1 + TOTAL_PRINCIPAL) % TOTAL_PRINCIPAL;
                 } else if (accion == ACCION_CLICK) {
-                    if (opcion_principal == 3) { // Opción 4: Modo Táctil
+                    if (op_principal == 0) {
+                        estado_actual = ESTADO_SUBMENU_WIFI;
+                        op_sub_wifi = 0;
+                        render_menu_completo(submenu_wifi, TOTAL_SUB_WIFI, op_sub_wifi, "WIFI AUDIT", COLOR_CYAN);
+                    } else if (op_principal == 3) {
                         estado_actual = ESTADO_SUBMENU_TACTIL;
-                        opcion_submenu = 0;
-                        render_menu_completo(submenu_tactil, TOTAL_SUBMENU, opcion_submenu, "SUBMENU TACTIL", COLOR_AMARILLO);
+                        op_sub_tactil = 0;
+                        render_menu_completo(submenu_tactil, TOTAL_SUB_TACTIL, op_sub_tactil, "SUBMENU TACTIL", COLOR_AMARILLO);
                     } else {
                         estado_actual = ESTADO_EJECUTANDO;
-                        mostrar_pantalla_ejecucion(opcion_principal);
+                        mostrar_pantalla_ejecucion(op_principal);
                     }
                     continue;
                 }
 
-                if (ant != opcion_principal) {
+                if (ant != op_principal) {
                     dibujar_tarjeta(menu_principal, ant, false);
-                    dibujar_tarjeta(menu_principal, opcion_principal, true);
+                    dibujar_tarjeta(menu_principal, op_principal, true);
                 }
 
-            // --- NAVEGACIÓN SUBMENÚ TÁCTIL ---
-            } else if (estado_actual == ESTADO_SUBMENU_TACTIL) {
-                int ant_sub = opcion_submenu;
+            // --- 2. SUBMENÚ WI-FI (NET FINDER / TRAFFIC ANALYZER) ---
+            } else if (estado_actual == ESTADO_SUBMENU_WIFI) {
+                int ant = op_sub_wifi;
                 if (accion == ACCION_DERECHA) {
-                    opcion_submenu = (opcion_submenu + 1) % TOTAL_SUBMENU;
+                    op_sub_wifi = (op_sub_wifi + 1) % TOTAL_SUB_WIFI;
                 } else if (accion == ACCION_IZQUIERDA) {
-                    opcion_submenu = (opcion_submenu - 1 + TOTAL_SUBMENU) % TOTAL_SUBMENU;
+                    op_sub_wifi = (op_sub_wifi - 1 + TOTAL_SUB_WIFI) % TOTAL_SUB_WIFI;
                 } else if (accion == ACCION_CLICK) {
-                    if (opcion_submenu == 0) { // 1. DIBUJAR
+                    if (op_sub_wifi == 0) { // 1. NET FINDER
+                        estado_actual = ESTADO_WIFI_FINDER;
+                        op_lista_wifi = 0;
+                        ejecutar_escaneo_wifi_ui();
+                    } else if (op_sub_wifi == 1) { // 2. TRAFFIC ANALYZER
+                        estado_actual = ESTADO_SUBMENU_TRAFFIC;
+                        op_sub_traffic = 0;
+                        render_menu_completo(submenu_traffic, TOTAL_SUB_TRAFFIC, op_sub_traffic, "TRAFFIC ANALYZ", COLOR_MAGENTA);
+                    } else if (op_sub_wifi == 2) { // 3. VOLVER
+                        estado_actual = ESTADO_MENU_PRINCIPAL;
+                        render_menu_completo(menu_principal, TOTAL_PRINCIPAL, op_principal, "AUDITOR ESP32", COLOR_CYAN);
+                    }
+                    continue;
+                }
+
+                if (ant != op_sub_wifi) {
+                    dibujar_tarjeta(submenu_wifi, ant, false);
+                    dibujar_tarjeta(submenu_wifi, op_sub_wifi, true);
+                }
+
+            // --- 3. SUBMENÚ TRAFFIC ANALYZER (SNIFFER / DEAUTH DETECT) ---
+            } else if (estado_actual == ESTADO_SUBMENU_TRAFFIC) {
+                int ant = op_sub_traffic;
+                if (accion == ACCION_DERECHA) {
+                    op_sub_traffic = (op_sub_traffic + 1) % TOTAL_SUB_TRAFFIC;
+                } else if (accion == ACCION_IZQUIERDA) {
+                    op_sub_traffic = (op_sub_traffic - 1 + TOTAL_SUB_TRAFFIC) % TOTAL_SUB_TRAFFIC;
+                } else if (accion == ACCION_CLICK) {
+                    if (op_sub_traffic == 0) { // 1. SNIFFER
+                        estado_actual = ESTADO_WIFI_SNIFFER;
+                        canal_fijo_sniffer = 0;
+                        canal_hopping = 1;
+                        iniciar_pantalla_sniffer();
+                        wifi_monitor_iniciar(canal_hopping);
+                    } else if (op_sub_traffic == 1) { // 2. DEAUTH DETECT
+                        estado_actual = ESTADO_WIFI_DEAUTH;
+                        canal_hopping = 1;
+                        pico_deauth = 0;
+                        iniciar_pantalla_deauth();
+                        wifi_monitor_iniciar(canal_hopping);
+                    } else if (op_sub_traffic == 2) { // 3. VOLVER
+                        estado_actual = ESTADO_SUBMENU_WIFI;
+                        render_menu_completo(submenu_wifi, TOTAL_SUB_WIFI, op_sub_wifi, "WIFI AUDIT", COLOR_CYAN);
+                    }
+                    continue;
+                }
+
+                if (ant != op_sub_traffic) {
+                    dibujar_tarjeta(submenu_traffic, ant, false);
+                    dibujar_tarjeta(submenu_traffic, op_sub_traffic, true);
+                }
+
+            // --- 4. LISTA DE RESULTADOS NETWORK FINDER ---
+            } else if (estado_actual == ESTADO_WIFI_FINDER) {
+                if (accion == ACCION_CLICK) {
+                    estado_actual = ESTADO_SUBMENU_WIFI;
+                    render_menu_completo(submenu_wifi, TOTAL_SUB_WIFI, op_sub_wifi, "WIFI AUDIT", COLOR_CYAN);
+                } else if (s_total_redes > 0) {
+                    int ant = op_lista_wifi;
+                    if (accion == ACCION_DERECHA) {
+                        op_lista_wifi = (op_lista_wifi + 1) % s_total_redes;
+                    } else if (accion == ACCION_IZQUIERDA) {
+                        op_lista_wifi = (op_lista_wifi - 1 + s_total_redes) % s_total_redes;
+                    }
+                    if (ant != op_lista_wifi) {
+                        render_lista_wifi(op_lista_wifi);
+                    }
+                }
+
+            // --- 5. EJECUCIÓN DE SNIFFER ---
+            } else if (estado_actual == ESTADO_WIFI_SNIFFER) {
+                if (accion == ACCION_CLICK) {
+                    wifi_monitor_detener();
+                    estado_actual = ESTADO_SUBMENU_TRAFFIC;
+                    render_menu_completo(submenu_traffic, TOTAL_SUB_TRAFFIC, op_sub_traffic, "TRAFFIC ANALYZ", COLOR_MAGENTA);
+                    continue;
+                } else if (accion == ACCION_DERECHA) {
+                    canal_fijo_sniffer = (canal_fijo_sniffer + 1) % 14; // 0=AUTO, 1..13=Canal
+                    if (canal_fijo_sniffer > 0) wifi_monitor_set_canal(canal_fijo_sniffer);
+                } else if (accion == ACCION_IZQUIERDA) {
+                    canal_fijo_sniffer = (canal_fijo_sniffer + 13) % 14;
+                    if (canal_fijo_sniffer > 0) wifi_monitor_set_canal(canal_fijo_sniffer);
+                }
+
+            // --- 6. EJECUCIÓN DE DEAUTH DETECT ---
+            } else if (estado_actual == ESTADO_WIFI_DEAUTH) {
+                if (accion == ACCION_CLICK) {
+                    wifi_monitor_detener();
+                    estado_actual = ESTADO_SUBMENU_TRAFFIC;
+                    render_menu_completo(submenu_traffic, TOTAL_SUB_TRAFFIC, op_sub_traffic, "TRAFFIC ANALYZ", COLOR_MAGENTA);
+                    continue;
+                }
+
+            // --- 7. SUBMENÚ TÁCTIL ---
+            } else if (estado_actual == ESTADO_SUBMENU_TACTIL) {
+                int ant_sub = op_sub_tactil;
+                if (accion == ACCION_DERECHA) {
+                    op_sub_tactil = (op_sub_tactil + 1) % TOTAL_SUB_TACTIL;
+                } else if (accion == ACCION_IZQUIERDA) {
+                    op_sub_tactil = (op_sub_tactil - 1 + TOTAL_SUB_TACTIL) % TOTAL_SUB_TACTIL;
+                } else if (accion == ACCION_CLICK) {
+                    if (op_sub_tactil == 0) {
                         estado_actual = ESTADO_TEST_DIBUJO;
                         mostrar_pantalla_dibujo();
-                    } else if (opcion_submenu == 1) { // 2. CALIBRAR
+                    } else if (op_sub_tactil == 1) {
                         estado_actual = ESTADO_CALIBRACION;
                         ejecutar_calibracion_tactil();
-                        // Al terminar la calibración, vuelve al submenú
                         estado_actual = ESTADO_SUBMENU_TACTIL;
-                        render_menu_completo(submenu_tactil, TOTAL_SUBMENU, opcion_submenu, "SUBMENU TACTIL", COLOR_AMARILLO);
-                    } else if (opcion_submenu == 2) { // 3. VOLVER
+                        render_menu_completo(submenu_tactil, TOTAL_SUB_TACTIL, op_sub_tactil, "SUBMENU TACTIL", COLOR_AMARILLO);
+                    } else if (op_sub_tactil == 2) {
                         estado_actual = ESTADO_MENU_PRINCIPAL;
-                        render_menu_completo(menu_principal, TOTAL_PRINCIPAL, opcion_principal, "AUDITOR ESP32", COLOR_CYAN);
+                        render_menu_completo(menu_principal, TOTAL_PRINCIPAL, op_principal, "AUDITOR ESP32", COLOR_CYAN);
                     }
                     continue;
                 }
 
-                if (ant_sub != opcion_submenu) {
+                if (ant_sub != op_sub_tactil) {
                     dibujar_tarjeta(submenu_tactil, ant_sub, false);
-                    dibujar_tarjeta(submenu_tactil, opcion_submenu, true);
+                    dibujar_tarjeta(submenu_tactil, op_sub_tactil, true);
                 }
 
-            // --- SALIDA DESDE MODO DIBUJO O EJECUCIÓN ---
+            // --- 8. SALIDA DE OTROS MODOS ---
             } else if (estado_actual == ESTADO_EJECUTANDO) {
                 if (accion == ACCION_CLICK) {
                     estado_actual = ESTADO_MENU_PRINCIPAL;
-                    render_menu_completo(menu_principal, TOTAL_PRINCIPAL, opcion_principal, "AUDITOR ESP32", COLOR_CYAN);
+                    render_menu_completo(menu_principal, TOTAL_PRINCIPAL, op_principal, "AUDITOR ESP32", COLOR_CYAN);
                 }
             } else if (estado_actual == ESTADO_TEST_DIBUJO) {
                 if (accion == ACCION_CLICK) {
                     estado_actual = ESTADO_SUBMENU_TACTIL;
-                    render_menu_completo(submenu_tactil, TOTAL_SUBMENU, opcion_submenu, "SUBMENU TACTIL", COLOR_AMARILLO);
+                    render_menu_completo(submenu_tactil, TOTAL_SUB_TACTIL, op_sub_tactil, "SUBMENU TACTIL", COLOR_AMARILLO);
                 }
             }
         }
 
-        // Bucle de dibujo interactivo
-        if (estado_actual == ESTADO_TEST_DIBUJO) {
+        // --- ACTUALIZACIÓN PERIÓDICA EN TIEMPO REAL ---
+        if (estado_actual == ESTADO_WIFI_SNIFFER) {
+            if (canal_fijo_sniffer == 0) {
+                canal_hopping = (canal_hopping % 13) + 1;
+                wifi_monitor_set_canal(canal_hopping);
+                actualizar_pantalla_sniffer(0, canal_hopping);
+            } else {
+                actualizar_pantalla_sniffer(canal_fijo_sniffer, canal_fijo_sniffer);
+            }
+        } else if (estado_actual == ESTADO_WIFI_DEAUTH) {
+            canal_hopping = (canal_hopping % 13) + 1;
+            wifi_monitor_set_canal(canal_hopping);
+            actualizar_pantalla_deauth(canal_hopping, &pico_deauth);
+        } else if (estado_actual == ESTADO_TEST_DIBUJO) {
             uint16_t tx = 0, ty = 0;
             if (touch_read(&tx, &ty)) {
                 if (ty > 36 && ty < 295) {
@@ -267,5 +612,5 @@ static void tarea_interfaz(void *pvParameters) {
 void ui_start(spi_device_handle_t spi, QueueHandle_t cola_eventos) {
     s_spi = spi;
     s_cola = cola_eventos;
-    xTaskCreate(tarea_interfaz, "UI_Task", 4096, NULL, 2, NULL);
+    xTaskCreate(tarea_interfaz, "UI_Task", 8192, NULL, 2, NULL);
 }

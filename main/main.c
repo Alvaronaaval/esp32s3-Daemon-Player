@@ -6,6 +6,7 @@
 #include "st7789.h"
 #include "encoder.h"
 #include "touch.h"
+#include "wifi_audit.h"
 #include "ui.h"
 
 static const char *TAG = "MAIN";
@@ -18,6 +19,7 @@ void app_main(void) {
     spi_device_handle_t spi = st7789_init();
     touch_init(); // Registra el XPT2046 en el bus SPI
     encoder_start(cola_acciones);
+    wifi_audit_init(); // Prepara NVS y la radio Wi-Fi
 
     ui_start(spi, cola_acciones);
 }

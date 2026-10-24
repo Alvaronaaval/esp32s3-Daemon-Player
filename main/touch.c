@@ -2,6 +2,8 @@
 #include "driver/spi_master.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "nvs_flash.h"
+#include "nvs.h"
 
 #define TOUCH_HOST      SPI2_HOST
 #define TOUCH_PIN_CS    1
@@ -9,6 +11,8 @@
 
 #define CMD_READ_X      0xD0
 #define CMD_READ_Y      0x90
+
+#define NVS_NAMESPACE   "touch_cfg"
 
 static const char *TAG = "TOUCH";
 static spi_device_handle_t s_touch_spi;
@@ -19,12 +23,48 @@ typedef struct {
     bool calibrado;
 } calib_datos_t;
 
-// Calibración por defecto con Y invertida (comportamiento estándar en pantallas de 2.4")
+// Calibración por defecto (se usa si aún no hay datos guardados en NVS)
 static calib_datos_t s_calib = {
     .ax = 3800, .ay = 240,
     .bx = 300,  .by = 3800,
     .calibrado = true
 };
+
+// Función interna para cargar la calibración desde la memoria Flash al arrancar
+static void touch_cargar_calibracion_nvs(void) {
+    // Aseguramos que la partición NVS esté inicializada
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        nvs_flash_init();
+    }
+
+    nvs_handle_t handle;
+    // Abrimos en modo solo lectura (NVS_READONLY)
+    err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle);
+    if (err != ESP_OK) {
+        ESP_LOGI(TAG, "Sin calibracion previa en NVS. Usando valores por defecto.");
+        return;
+    }
+
+    int32_t ax, ay, bx, by;
+    // Comprobamos que las 4 claves existan y se lean correctamente
+    if (nvs_get_i32(handle, "ax", &ax) == ESP_OK &&
+        nvs_get_i32(handle, "ay", &ay) == ESP_OK &&
+        nvs_get_i32(handle, "bx", &bx) == ESP_OK &&
+        nvs_get_i32(handle, "by", &by) == ESP_OK) {
+        
+        s_calib.ax = ax;
+        s_calib.ay = ay;
+        s_calib.bx = bx;
+        s_calib.by = by;
+        s_calib.calibrado = true;
+        ESP_LOGI(TAG, "Calibracion recuperada de NVS: A(%ld, %ld), B(%ld, %ld)",
+                 s_calib.ax, s_calib.ay, s_calib.bx, s_calib.by);
+    }
+
+    nvs_close(handle);
+}
 
 void touch_init(void) {
     gpio_reset_pin(TOUCH_PIN_IRQ);
@@ -42,6 +82,9 @@ void touch_init(void) {
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Fallo al registrar touch en SPI");
     }
+
+    // Cargamos los datos guardados en NVS (si existen)
+    touch_cargar_calibracion_nvs();
 }
 
 static uint16_t touch_read_single_axis(uint8_t cmd) {
@@ -89,7 +132,24 @@ void touch_set_calibration(uint16_t ax, uint16_t ay, uint16_t bx, uint16_t by) {
     s_calib.bx = (int32_t)bx;
     s_calib.by = (int32_t)by;
     s_calib.calibrado = true;
-    ESP_LOGI(TAG, "Calibrado: A(%ld, %ld), B(%ld, %ld)", s_calib.ax, s_calib.ay, s_calib.bx, s_calib.by);
+    ESP_LOGI(TAG, "Calibrado en RAM: A(%ld, %ld), B(%ld, %ld)", s_calib.ax, s_calib.ay, s_calib.bx, s_calib.by);
+
+    // Guardar de forma permanente en NVS
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        nvs_set_i32(handle, "ax", s_calib.ax);
+        nvs_set_i32(handle, "ay", s_calib.ay);
+        nvs_set_i32(handle, "bx", s_calib.bx);
+        nvs_set_i32(handle, "by", s_calib.by);
+        
+        // nvs_commit vuelca los datos a la memoria Flash física
+        nvs_commit(handle);
+        nvs_close(handle);
+        ESP_LOGI(TAG, "Calibracion guardada en NVS correctamente.");
+    } else {
+        ESP_LOGE(TAG, "Error al abrir NVS para guardar calibracion");
+    }
 }
 
 bool touch_read(uint16_t *x, uint16_t *y) {
