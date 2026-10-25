@@ -6,6 +6,8 @@ idf_component_register(
         "ui.c"
         "touch.c"
         "wifi_audit.c"
+        "ble_audit.c"
+        "ble_spoofer.c"
     INCLUDE_DIRS "."
-    REQUIRES esp_driver_spi esp_driver_gpio nvs_flash esp_wifi esp_netif esp_event
+    REQUIRES esp_driver_spi esp_driver_gpio esp_timer nvs_flash esp_wifi esp_netif esp_event bt 
 )
