@@ -63,3 +63,23 @@ int  ble_scanner_total(void);
 
 // Vacía la tabla de dispositivos y reinicia los contadores.
 void ble_scanner_limpiar(void);
+
+// ===========================================================================
+// Detector de BLE Spam (defensivo)
+// ===========================================================================
+typedef struct {
+    bool     alerta_activa;          // true si la ventana actual supera los umbrales
+    uint32_t pkts_ventana;           // Paquetes con firma de spam en la ventana actual (3s)
+    uint32_t macs_ventana;           // MACs distintas enviando firmas en la ventana actual
+    uint32_t total_alertas;          // Veces que ha saltado la alerta desde el inicio
+    uint32_t total_pkts_spam;        // Acumulado de paquetes con firma sospechosa
+    uint32_t total_pkts_ble;         // Total de paquetes BLE vistos (prueba de vida)
+    int8_t   ultimo_rssi;            // Potencia de la ultima trama sospechosa
+    char     ultimo_ataque[24];      // Tipo de firma detectada ("APPLE POPUP", etc.)
+} ble_spam_stats_t;
+
+// Reinicia contadores y ventanas del detector de spam
+void ble_spam_reset(void);
+
+// Copia una instantanea thread-safe de las estadisticas del detector
+void ble_spam_obtener_stats(ble_spam_stats_t *out);

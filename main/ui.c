@@ -20,6 +20,7 @@ typedef enum {
     ESTADO_BLE_SCAN,
     ESTADO_BLE_DETALLE,
     ESTADO_BLE_SPOOFER,  
+    ESTADO_BLE_SPAM,
     ESTADO_EJECUTANDO,
     ESTADO_SUBMENU_TACTIL,
     ESTADO_TEST_DIBUJO,
@@ -111,18 +112,20 @@ static const item_menu_t submenu_traffic[TOTAL_SUB_TRAFFIC] = {
 };
 
 // Submenú de Bluetooth (ahora con el spoofer molón incluido)
-#define TOTAL_SUB_BLE 3
+#define TOTAL_SUB_BLE 4
 static const item_menu_t submenu_ble[TOTAL_SUB_BLE] = {
     { "1. BLE SCANNER",    COLOR_MAGENTA },
     { "2. BLE SPOOFER",    COLOR_ROJO    },
-    { "3. RETURN",         COLOR_GRIS_CLARO }
+    { "3. SPAM DETECT",    COLOR_AMARILLO },
+    { "4. RETURN",         COLOR_GRIS_CLARO }
 };
 
-#define TOTAL_SUB_TACTIL 3
+#define TOTAL_SUB_TACTIL 4
 static const item_menu_t submenu_tactil[TOTAL_SUB_TACTIL] = {
     { "1. DRAW",           COLOR_CYAN },
     { "2. CALIBRATE",      COLOR_AMARILLO },
-    { "3. RETURN",         COLOR_GRIS_CLARO }
+    { "3. EXPORT TO PC",   COLOR_VERDE },
+    { "4. RETURN",         COLOR_GRIS_CLARO }
 };
 
 // Medidas base para dibujar las tarjetas de los menús
@@ -730,6 +733,104 @@ static void ejecutar_calibracion_tactil(void) {
     }
 }
 
+// Imprime una cadena escapando caracteres que romperian el JSON
+static void json_print_escaped(const char *s) {
+    putchar('"');
+    if (s != NULL) {
+        for (; *s != '\0'; s++) {
+            unsigned char c = (unsigned char)*s;
+            if (c == '"' || c == '\\') {
+                putchar('\\');
+                putchar(c);
+            } else if (c >= 0x20 && c <= 0x7E) {
+                putchar(c);
+            } else {
+                putchar(' ');
+            }
+        }
+    }
+    putchar('"');
+}
+
+static void exportar_auditoria_uart(void) {
+    lcd_fill_color(s_spi, COLOR_NEGRO);
+    dibujar_cabecera("EXPORT TO PC", COLOR_VERDE);
+    lcd_draw_string(s_spi, 20, 110, "SENDING JSON...", COLOR_VERDE, COLOR_NEGRO, 2);
+
+    stats_monitor_t wstats;
+    wifi_monitor_obtener_stats(&wstats, false);
+
+    ble_spam_stats_t bspam;
+    ble_spam_obtener_stats(&bspam);
+
+    printf("\n===AUDIT_JSON_START===\n");
+    printf("{\"wifi_networks\":[");
+
+    for (int i = 0; i < s_total_redes; i++) {
+        const char *riesgo_txt = (s_redes[i].riesgo == RIESGO_ALTO) ? "HIGH" :
+                                 (s_redes[i].riesgo == RIESGO_MEDIO) ? "MEDIUM" : "LOW";
+        printf("%s{\"ssid\":", (i > 0) ? "," : "");
+        json_print_escaped(s_redes[i].ssid);
+        printf(",\"ch\":%d,\"rssi\":%d,\"sec\":", (int)s_redes[i].canal, (int)s_redes[i].rssi);
+        json_print_escaped(s_redes[i].seguridad_txt);
+        printf(",\"risk\":\"%s\"}", riesgo_txt);
+    }
+
+    printf("],\"wifi_monitor\":{\"deauth_total\":%lu,\"last_deauth_ch\":%d,\"pkts\":%lu},",
+           (unsigned long)wstats.deauth_total,
+           (int)wstats.ultimo_canal_deauth,
+           (unsigned long)wstats.total_pkts);
+
+    printf("\"ble_devices\":[");
+    for (int i = 0; i < s_total_ble; i++) {
+        const ble_dispositivo_t *d = &s_ble_devs[i];
+        char mac_str[20];
+        ble_mac_a_texto(d->addr, mac_str, sizeof(mac_str));
+
+        printf("%s{\"mac\":\"%s\",\"mac_type\":\"%s\",\"name\":",
+               (i > 0) ? "," : "", mac_str, ble_mac_tipo_texto(d->mac_tipo));
+        json_print_escaped(d->nombre);
+        printf(",\"vendor\":");
+        json_print_escaped((d->company_id != 0xFFFF) ? d->company_nombre : "N/A");
+        printf(",\"rssi\":%d,\"pkts\":%lu,\"suspicious\":%s,\"reason\":",
+               (int)d->rssi,
+               (unsigned long)d->pkt_total,
+               d->sospechoso ? "true" : "false");
+        json_print_escaped(d->motivo);
+        printf("}");
+    }
+
+    printf("],\"ble_spam\":{\"alerts\":%lu,\"spam_pkts\":%lu,\"all_ble_pkts\":%lu,\"last_type\":",
+           (unsigned long)bspam.total_alertas,
+           (unsigned long)bspam.total_pkts_spam,
+           (unsigned long)bspam.total_pkts_ble);
+    json_print_escaped(bspam.ultimo_ataque);
+    printf("}}\n===AUDIT_JSON_END===\n");
+    fflush(stdout);
+
+    // Confirmacion visual en pantalla
+    lcd_draw_rect_fill(s_spi, 0, 95, LCD_WIDTH, 160, COLOR_NEGRO);
+    lcd_draw_string(s_spi, 32, 105, "EXPORT OK!", COLOR_VERDE, COLOR_NEGRO, 2);
+
+    char buf[40];
+    snprintf(buf, sizeof(buf), "WIFI NETS: %-3d", s_total_redes);
+    lcd_draw_string(s_spi, 24, 150, buf, COLOR_CYAN, COLOR_NEGRO, 2);
+
+    snprintf(buf, sizeof(buf), "BLE DEVS:  %-3d", s_total_ble);
+    lcd_draw_string(s_spi, 24, 180, buf, COLOR_MAGENTA, COLOR_NEGRO, 2);
+
+    lcd_draw_string(s_spi, 20, 260, "CLICK TO RETURN", COLOR_GRIS_CLARO, COLOR_NEGRO, 1);
+
+    // Esperar click del encoder para volver
+    xQueueReset(s_cola);
+    accion_encoder_t ev;
+    while (1) {
+        if (xQueueReceive(s_cola, &ev, portMAX_DELAY) == pdTRUE) {
+            if (ev == ACCION_CLICK) break;
+        }
+    }
+}
+
 // --- Vistas del flamante Spoofer Bluetooth ---
 
 static void mostrar_pantalla_spoofer(ble_spoof_perfil_t perfil) {
@@ -793,6 +894,48 @@ static void actualizar_estado_spoofer(ble_spoof_perfil_t perfil) {
     }
 }
 
+static void iniciar_pantalla_ble_spam(void) {
+    lcd_fill_color(s_spi, COLOR_NEGRO);
+    dibujar_cabecera("BLE SPAM DETECT", COLOR_AMARILLO);
+    lcd_draw_string(s_spi, 25, 302, "CLICK OR TOUCH TO EXIT", COLOR_GRIS_CLARO, COLOR_NEGRO, 1);
+}
+
+static void actualizar_pantalla_ble_spam(void) {
+    ble_spam_stats_t st;
+    ble_spam_obtener_stats(&st);
+
+    uint16_t color_estado = st.alerta_activa ? COLOR_ROJO : COLOR_VERDE;
+
+    lcd_draw_rect_fill(s_spi, 15, 58, 210, 62, COLOR_GRIS_OSC);
+    lcd_draw_rect_fill(s_spi, 15, 58, 210, 4, color_estado);
+
+    if (st.alerta_activa) {
+        lcd_draw_string(s_spi, 26, 72, "SPAM ALERT!  ", COLOR_ROJO, COLOR_GRIS_OSC, 2);
+        lcd_draw_string(s_spi, 26, 98, st.ultimo_ataque, COLOR_BLANCO, COLOR_GRIS_OSC, 1);
+    } else {
+        lcd_draw_string(s_spi, 35, 72, "STATUS: OK   ", COLOR_VERDE, COLOR_GRIS_OSC, 2);
+        lcd_draw_string(s_spi, 26, 98, "MONITORING 2.4GHZ", COLOR_GRIS_CLARO, COLOR_GRIS_OSC, 1);
+    }
+
+    char buf[40];
+    snprintf(buf, sizeof(buf), "WIN 3S: %3lu PKT | %2lu MAC ",
+             (unsigned long)st.pkts_ventana, (unsigned long)st.macs_ventana);
+    lcd_draw_string(s_spi, 16, 138, buf, COLOR_CYAN, COLOR_NEGRO, 1);
+
+    snprintf(buf, sizeof(buf), "ALERTS CAUGHT: %-6lu   ", (unsigned long)st.total_alertas);
+    lcd_draw_string(s_spi, 16, 165, buf,
+                    st.total_alertas > 0 ? COLOR_AMARILLO : COLOR_BLANCO, COLOR_NEGRO, 1);
+
+    snprintf(buf, sizeof(buf), "LAST TYPE: %-13s", st.ultimo_ataque);
+    lcd_draw_string(s_spi, 16, 190, buf, COLOR_BLANCO, COLOR_NEGRO, 1);
+
+    snprintf(buf, sizeof(buf), "SPAM PKTS: %-7lu      ", (unsigned long)st.total_pkts_spam);
+    lcd_draw_string(s_spi, 16, 215, buf, COLOR_GRIS_CLARO, COLOR_NEGRO, 1);
+
+    snprintf(buf, sizeof(buf), "ALL BLE:   %-7lu      ", (unsigned long)st.total_pkts_ble);
+    lcd_draw_string(s_spi, 16, 240, buf, COLOR_GRIS_CLARO, COLOR_NEGRO, 1);
+}
+
 // =========================================================================
 // CORAZÓN DEL INTERFAZ: PROCESADOR PRINCIPAL (ENCODER + TOUCH)
 // =========================================================================
@@ -822,7 +965,7 @@ static void tarea_interfaz(void *pvParameters) {
         TickType_t wait_time = pdMS_TO_TICKS(30);
         if (estado_actual == ESTADO_TEST_DIBUJO) {
             wait_time = pdMS_TO_TICKS(15);
-        } else if (estado_actual == ESTADO_WIFI_SNIFFER || estado_actual == ESTADO_WIFI_DEAUTH) {
+        } else if (estado_actual == ESTADO_WIFI_SNIFFER || estado_actual == ESTADO_WIFI_DEAUTH || estado_actual == ESTADO_BLE_SPAM) {
             wait_time = pdMS_TO_TICKS(200);
         } else if (estado_actual == ESTADO_BLE_SPOOFER) {
             wait_time = pdMS_TO_TICKS(500); // 0.5s le sobra para ir refrescando los contadores de beacons
@@ -935,7 +1078,11 @@ static void tarea_interfaz(void *pvParameters) {
                     accion = ACCION_CLICK;
                     hay_evento = true;
                 }
+            } else if (estado_actual == ESTADO_BLE_SPAM && detectar_toque_unico(&tx, &ty)) {
+                accion = ACCION_CLICK;
+                hay_evento = true;
             }
+
         }
 
         // --- Motor principal de eventos (si tocó algo el encoder o emulamos una acción táctil) ---
@@ -1051,7 +1198,12 @@ static void tarea_interfaz(void *pvParameters) {
                         actualizar_estado_spoofer(op_spoof_perfil);
 
                     } else if (op_sub_ble == 2) {
-                        // Nos vamos, apagad el escáner si quedó algo colgando
+                        estado_actual = ESTADO_BLE_SPAM;
+                        ble_spam_reset();
+                        iniciar_pantalla_ble_spam();
+                        ble_scanner_iniciar();
+                        actualizar_pantalla_ble_spam();
+                    } else if (op_sub_ble == 3) {
                         ble_scanner_detener();
                         ble_scanner_limpiar();
                         estado_actual = ESTADO_MENU_PRINCIPAL;
@@ -1097,7 +1249,7 @@ static void tarea_interfaz(void *pvParameters) {
                     continue;
                 }
                 
-                        } else if (estado_actual == ESTADO_BLE_SPOOFER) {
+            } else if (estado_actual == ESTADO_BLE_SPOOFER) {
                 if (accion == ACCION_CLICK) {
                     if (ble_spoofer_activo()) {
                         // Si ya está lanzando cosas, lo paramos y vamos pa'trás
@@ -1129,9 +1281,15 @@ static void tarea_interfaz(void *pvParameters) {
                         mostrar_pantalla_spoofer(op_spoof_perfil);
                         actualizar_estado_spoofer(op_spoof_perfil);
                     }
+                }  
+            }else if (estado_actual == ESTADO_BLE_SPAM) {
+                if (accion == ACCION_CLICK) {
+                    ble_scanner_detener();
+                    estado_actual = ESTADO_SUBMENU_BLE;
+                    render_menu_completo(submenu_ble, TOTAL_SUB_BLE, op_sub_ble, "BLE AUDIT", COLOR_MAGENTA);
+                    continue;
                 }
-                
-            } else if (estado_actual == ESTADO_WIFI_FINDER) {
+            }else if (estado_actual == ESTADO_WIFI_FINDER) {
                 if (accion == ACCION_CLICK) {
                     estado_actual = ESTADO_SUBMENU_WIFI;
                     render_menu_completo(submenu_wifi, TOTAL_SUB_WIFI, op_sub_wifi, "WIFI AUDIT", COLOR_CYAN);
@@ -1175,27 +1333,24 @@ static void tarea_interfaz(void *pvParameters) {
                     if (canal_fijo_deauth > 0) wifi_monitor_set_canal(canal_fijo_deauth);
                 }
 
-            } else if (estado_actual == ESTADO_SUBMENU_TACTIL) {
-                int ant_sub = op_sub_tactil;
-                if (accion == ACCION_DERECHA) {
-                    op_sub_tactil = (op_sub_tactil + 1) % TOTAL_SUB_TACTIL;
-                } else if (accion == ACCION_IZQUIERDA) {
-                    op_sub_tactil = (op_sub_tactil - 1 + TOTAL_SUB_TACTIL) % TOTAL_SUB_TACTIL;
-                } else if (accion == ACCION_CLICK) {
-                    if (op_sub_tactil == 0) {
-                        estado_actual = ESTADO_TEST_DIBUJO;
-                        mostrar_pantalla_dibujo();
-                    } else if (op_sub_tactil == 1) {
-                        estado_actual = ESTADO_CALIBRACION;
-                        ejecutar_calibracion_tactil();
-                        estado_actual = ESTADO_SUBMENU_TACTIL;
-                        render_menu_completo(submenu_tactil, TOTAL_SUB_TACTIL, op_sub_tactil, "SETTINGS", COLOR_AMARILLO);
-                    } else if (op_sub_tactil == 2) {
-                        estado_actual = ESTADO_MENU_PRINCIPAL;
-                        actualizar_carrusel_principal(op_principal, true);
-                    }
-                    continue;
-                }
+            } else if (accion == ACCION_CLICK) {
+            if (op_sub_tactil == 0) {
+                estado_actual = ESTADO_TEST_DIBUJO;
+                mostrar_pantalla_dibujo();
+            } else if (op_sub_tactil == 1) {
+                estado_actual = ESTADO_CALIBRACION;
+                ejecutar_calibracion_tactil();
+                estado_actual = ESTADO_SUBMENU_TACTIL;
+                render_menu_completo(submenu_tactil, TOTAL_SUB_TACTIL, op_sub_tactil, "SETTINGS", COLOR_AMARILLO);
+            } else if (op_sub_tactil == 2) {
+                exportar_auditoria_uart();
+                render_menu_completo(submenu_tactil, TOTAL_SUB_TACTIL, op_sub_tactil, "SETTINGS", COLOR_AMARILLO);
+            } else if (op_sub_tactil == 3) {
+                estado_actual = ESTADO_MENU_PRINCIPAL;
+                actualizar_carrusel_principal(op_principal, true);
+            }
+            continue;
+        }
 
                 if (ant_sub != op_sub_tactil) {
                     dibujar_tarjeta(submenu_tactil, ant_sub, false);
@@ -1244,6 +1399,8 @@ static void tarea_interfaz(void *pvParameters) {
             if (ble_spoofer_activo()) {
                 actualizar_estado_spoofer(op_spoof_perfil);
             }
+        } else if (estado_actual == ESTADO_BLE_SPAM) {
+            actualizar_pantalla_ble_spam();
         }
     }
 }

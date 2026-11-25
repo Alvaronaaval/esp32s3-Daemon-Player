@@ -63,6 +63,27 @@ static bool              s_scan_activo = false;
 static bool              s_stack_listo = false; // true cuando on_sync ha disparado
 
 // ===========================================================================
+// Estado interno del Detector de BLE Spam (ventana de 3 segundos)
+// ===========================================================================
+#define SPAM_VENTANA_MS       3000
+#define SPAM_MAX_MACS_VENTANA 24
+#define SPAM_UMBRAL_PKTS      30   // Inundacion por volumen en 3s
+#define SPAM_UMBRAL_MACS      5    // Rotacion de MACs sospechosa en 3s
+#define SPAM_UMBRAL_PKTS_MAC  12    // Minimo de paquetes acompanando la rotacion
+
+static uint32_t s_spam_ventana_ini_ms = 0;
+static uint32_t s_spam_pkts_ventana   = 0;
+static uint8_t  s_spam_macs[SPAM_MAX_MACS_VENTANA][6];
+static int      s_spam_mac_cnt        = 0;
+static bool     s_spam_alerta_en_vent = false;
+
+static uint32_t s_spam_total_alertas  = 0;
+static uint32_t s_spam_total_pkts     = 0;
+static uint32_t s_spam_total_ble      = 0;
+static int8_t   s_spam_ultimo_rssi    = 0;
+static char     s_spam_ultimo_tipo[24] = "NONE";
+
+// ===========================================================================
 // Helpers de MAC
 // ===========================================================================
 
@@ -131,6 +152,98 @@ static void evaluar_sospecha(ble_dispositivo_t *d) {
 // Callback de escaneo — se ejecuta en la tarea del host NimBLE, NO en la UI.
 // Cada paquete de advertisement recibido llega aquí.
 // ===========================================================================
+// Inspecciona los campos parseados por NimBLE buscando firmas conocidas de BLE Spam.
+// Devuelve el nombre del ataque o NULL si es trafico normal.
+
+static const char *detectar_firma_spam(const struct ble_hs_adv_fields *fields) {
+    // 1. Manufacturer Specific Data (AD Type 0xFF)
+    if (fields->mfg_data != NULL && fields->mfg_data_len >= 5) {
+        uint16_t cid = (uint16_t)(fields->mfg_data[0] | (fields->mfg_data[1] << 8));
+        uint8_t b2 = fields->mfg_data[2];
+        uint8_t b3 = fields->mfg_data[3];
+        uint8_t b4 = fields->mfg_data[4];
+
+        // Apple Continuity:
+        // - 0x07: Proximity Pairing (AirPods, Beats...)
+        // - 0x0F: Nearby Action (popups de configuracion)
+        // - 0x04 0x04 0x2A: cabecera exacta de tu spoofer para Watch/TV
+        if (cid == 0x004C) {
+            if (b2 == 0x07 || b2 == 0x0F || (b2 == 0x04 && b3 == 0x04 && b4 == 0x2A)) {
+                return "APPLE POPUP";
+            }
+        }
+
+        // Samsung Easy Setup (solo popups de Buds/Watch: 0x42 0x09 0x81)
+        // Descarta el trafico normal de teles y moviles Samsung (SmartThings)
+        if (cid == 0x0075 && b2 == 0x42 && b3 == 0x09 && b4 == 0x81) {
+            return "SAMSUNG BUDS";
+        }
+
+        // Microsoft Swift Pair (0x03 0x00)
+        if (cid == 0x0006 && b2 == 0x03 && b3 == 0x00) {
+            return "MS SWIFT PAIR";
+        }
+    }
+
+    // 2. Service Data 16-bit UUID (AD Type 0x16) -> Google Fast Pair (0xFE2C)
+    if (fields->svc_data_uuid16 != NULL && fields->svc_data_uuid16_len >= 2) {
+        uint16_t uuid16 = (uint16_t)(fields->svc_data_uuid16[0] |
+                                    (fields->svc_data_uuid16[1] << 8));
+        if (uuid16 == 0xFE2C) {
+            return "GOOGLE PAIR";
+        }
+    }
+
+    return NULL;
+}
+
+// Actualiza la ventana deslizante de 3s. Debe llamarse CON s_mutex tomado.
+static void spam_procesar_paquete(const uint8_t addr[6], int8_t rssi,
+                                  const struct ble_hs_adv_fields *fields,
+                                  uint32_t ahora_ms) {
+    s_spam_total_ble++;
+
+    // Si pasaron mas de 3 segundos desde el inicio de la ventana, reiniciamos ventana
+    if (s_spam_ventana_ini_ms == 0 || (ahora_ms - s_spam_ventana_ini_ms) >= SPAM_VENTANA_MS) {
+        s_spam_ventana_ini_ms = ahora_ms;
+        s_spam_pkts_ventana   = 0;
+        s_spam_mac_cnt        = 0;
+        s_spam_alerta_en_vent = false;
+    }
+
+    const char *firma = detectar_firma_spam(fields);
+    if (firma == NULL) return;
+
+    s_spam_pkts_ventana++;
+    s_spam_total_pkts++;
+    s_spam_ultimo_rssi = rssi;
+    snprintf(s_spam_ultimo_tipo, sizeof(s_spam_ultimo_tipo), "%s", firma);
+
+    // Registrar MAC si no estaba ya en esta ventana de 3s
+    bool vista = false;
+    for (int i = 0; i < s_spam_mac_cnt; i++) {
+        if (memcmp(s_spam_macs[i], addr, 6) == 0) {
+            vista = true;
+            break;
+        }
+    }
+    if (!vista && s_spam_mac_cnt < SPAM_MAX_MACS_VENTANA) {
+        memcpy(s_spam_macs[s_spam_mac_cnt], addr, 6);
+        s_spam_mac_cnt++;
+    }
+
+    // Evaluar umbrales: o inundacion pura, o rotacion rapida de MACs
+    bool es_ataque = (s_spam_pkts_ventana >= SPAM_UMBRAL_PKTS) ||
+                     (s_spam_mac_cnt >= SPAM_UMBRAL_MACS && s_spam_pkts_ventana >= SPAM_UMBRAL_PKTS_MAC);
+
+    if (es_ataque && !s_spam_alerta_en_vent) {
+        s_spam_alerta_en_vent = true;
+        s_spam_total_alertas++;
+        ESP_LOGW(TAG, "BLE SPAM DETECTADO: %s (pkts=%lu, macs=%d, rssi=%d)",
+                 firma, (unsigned long)s_spam_pkts_ventana, s_spam_mac_cnt, (int)rssi);
+    }
+}
+
 static int scan_event_cb(struct ble_gap_event *event, void *arg) {
     if (event->type != BLE_GAP_EVENT_DISC) return 0;
 
@@ -154,6 +267,7 @@ static int scan_event_cb(struct ble_gap_event *event, void *arg) {
 
     // --- Acceso exclusivo a la tabla ---
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(10)) != pdTRUE) return 0;
+    spam_procesar_paquete(desc->addr.val, desc->rssi, &fields, ahora_ms);
 
     // Buscar si ya conocemos este dispositivo (mismo addr)
     int idx = -1;
@@ -336,5 +450,44 @@ void ble_scanner_limpiar(void) {
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) != pdTRUE) return;
     memset(s_tabla, 0, sizeof(s_tabla));
     s_total = 0;
+    xSemaphoreGive(s_mutex);
+}
+
+void ble_spam_reset(void) {
+    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) != pdTRUE) return;
+    s_spam_ventana_ini_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    s_spam_pkts_ventana   = 0;
+    s_spam_mac_cnt        = 0;
+    s_spam_alerta_en_vent = false;
+    s_spam_total_alertas  = 0;
+    s_spam_total_pkts     = 0;
+    s_spam_total_ble      = 0;
+    s_spam_ultimo_rssi    = 0;
+    snprintf(s_spam_ultimo_tipo, sizeof(s_spam_ultimo_tipo), "NONE");
+    xSemaphoreGive(s_mutex);
+}
+
+void ble_spam_obtener_stats(ble_spam_stats_t *out) {
+    memset(out, 0, sizeof(*out));
+    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return;
+
+    // Si lleva >3s sin llegar ningun paquete BLE, caducamos la alerta visual
+    uint32_t ahora_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    if (s_spam_ventana_ini_ms > 0 && (ahora_ms - s_spam_ventana_ini_ms) >= SPAM_VENTANA_MS) {
+        s_spam_ventana_ini_ms = ahora_ms;
+        s_spam_pkts_ventana   = 0;
+        s_spam_mac_cnt        = 0;
+        s_spam_alerta_en_vent = false;
+    }
+
+    out->alerta_activa   = s_spam_alerta_en_vent;
+    out->pkts_ventana    = s_spam_pkts_ventana;
+    out->macs_ventana    = (uint32_t)s_spam_mac_cnt;
+    out->total_alertas   = s_spam_total_alertas;
+    out->total_pkts_spam = s_spam_total_pkts;
+    out->total_pkts_ble  = s_spam_total_ble;
+    out->ultimo_rssi     = s_spam_ultimo_rssi;
+    snprintf(out->ultimo_ataque, sizeof(out->ultimo_ataque), "%s", s_spam_ultimo_tipo);
+
     xSemaphoreGive(s_mutex);
 }
