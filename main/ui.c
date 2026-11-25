@@ -1319,7 +1319,7 @@ static void tarea_interfaz(void *pvParameters) {
                     if (canal_fijo_sniffer > 0) wifi_monitor_set_canal(canal_fijo_sniffer);
                 }
 
-            } else if (estado_actual == ESTADO_WIFI_DEAUTH) {
+                } else if (estado_actual == ESTADO_WIFI_DEAUTH) {
                 if (accion == ACCION_CLICK) {
                     wifi_monitor_detener();
                     estado_actual = ESTADO_SUBMENU_TRAFFIC;
@@ -1333,24 +1333,30 @@ static void tarea_interfaz(void *pvParameters) {
                     if (canal_fijo_deauth > 0) wifi_monitor_set_canal(canal_fijo_deauth);
                 }
 
-            } else if (accion == ACCION_CLICK) {
-            if (op_sub_tactil == 0) {
-                estado_actual = ESTADO_TEST_DIBUJO;
-                mostrar_pantalla_dibujo();
-            } else if (op_sub_tactil == 1) {
-                estado_actual = ESTADO_CALIBRACION;
-                ejecutar_calibracion_tactil();
-                estado_actual = ESTADO_SUBMENU_TACTIL;
-                render_menu_completo(submenu_tactil, TOTAL_SUB_TACTIL, op_sub_tactil, "SETTINGS", COLOR_AMARILLO);
-            } else if (op_sub_tactil == 2) {
-                exportar_auditoria_uart();
-                render_menu_completo(submenu_tactil, TOTAL_SUB_TACTIL, op_sub_tactil, "SETTINGS", COLOR_AMARILLO);
-            } else if (op_sub_tactil == 3) {
-                estado_actual = ESTADO_MENU_PRINCIPAL;
-                actualizar_carrusel_principal(op_principal, true);
-            }
-            continue;
-        }
+            } else if (estado_actual == ESTADO_SUBMENU_TACTIL) {
+                int ant_sub = op_sub_tactil;
+                if (accion == ACCION_DERECHA) {
+                    op_sub_tactil = (op_sub_tactil + 1) % TOTAL_SUB_TACTIL;
+                } else if (accion == ACCION_IZQUIERDA) {
+                    op_sub_tactil = (op_sub_tactil - 1 + TOTAL_SUB_TACTIL) % TOTAL_SUB_TACTIL;
+                } else if (accion == ACCION_CLICK) {
+                    if (op_sub_tactil == 0) {
+                        estado_actual = ESTADO_TEST_DIBUJO;
+                        mostrar_pantalla_dibujo();
+                    } else if (op_sub_tactil == 1) {
+                        estado_actual = ESTADO_CALIBRACION;
+                        ejecutar_calibracion_tactil();
+                        estado_actual = ESTADO_SUBMENU_TACTIL;
+                        render_menu_completo(submenu_tactil, TOTAL_SUB_TACTIL, op_sub_tactil, "SETTINGS", COLOR_AMARILLO);
+                    } else if (op_sub_tactil == 2) {
+                        exportar_auditoria_uart();
+                        render_menu_completo(submenu_tactil, TOTAL_SUB_TACTIL, op_sub_tactil, "SETTINGS", COLOR_AMARILLO);
+                    } else if (op_sub_tactil == 3) {
+                        estado_actual = ESTADO_MENU_PRINCIPAL;
+                        actualizar_carrusel_principal(op_principal, true);
+                    }
+                    continue;
+                }
 
                 if (ant_sub != op_sub_tactil) {
                     dibujar_tarjeta(submenu_tactil, ant_sub, false);
