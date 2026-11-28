@@ -1,4 +1,5 @@
 #include "encoder.h"
+#include <stdbool.h>
 #include "driver/gpio.h"
 #include "esp_attr.h"
 #include "esp_err.h"
@@ -13,6 +14,9 @@
 // Tiempo mínimo entre pasos emitidos. Si aún se "vuelve loco": súbelo (40000-60000).
 // Si pierdes demasiados giros reales: bájalo (15000).
 #define ENCODER_MIN_STEP_US  25000
+
+// Tiempo manteniendo el botón para que cuente como pulsación larga ("atrás")
+#define ENCODER_LONG_PRESS_MS  700
 
 // Estados del decodificador (tabla de transiciones de cuadratura, paso completo)
 #define R_START      0x0
@@ -64,16 +68,30 @@ static void IRAM_ATTR encoder_isr_handler(void *arg) {
     portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
 }
 
+// Click corto: se envía al SOLTAR (única forma de distinguirlo de uno largo).
+// Click largo: se envía MIENTRAS se mantiene, al cumplir el tiempo, para dar
+// respuesta inmediata sin esperar a soltar.
 static void tarea_boton(void *pvParameters) {
     while (1) {
         if (gpio_get_level(ENCODER_SW) == 0) {
-            vTaskDelay(pdMS_TO_TICKS(50));
+            vTaskDelay(pdMS_TO_TICKS(50));                 // Antirrebote
             if (gpio_get_level(ENCODER_SW) == 0) {
-                accion_encoder_t accion = ACCION_CLICK;
-                xQueueSend(s_cola_acciones, &accion, 0);
+                int64_t t0 = esp_timer_get_time();
+                bool largo_enviado = false;
 
                 while (gpio_get_level(ENCODER_SW) == 0) {
+                    if (!largo_enviado &&
+                        (esp_timer_get_time() - t0) >= (int64_t)ENCODER_LONG_PRESS_MS * 1000) {
+                        accion_encoder_t accion = ACCION_CLICK_LARGO;
+                        xQueueSend(s_cola_acciones, &accion, 0);
+                        largo_enviado = true;
+                    }
                     vTaskDelay(pdMS_TO_TICKS(20));
+                }
+
+                if (!largo_enviado) {                      // Se soltó antes: click corto
+                    accion_encoder_t accion = ACCION_CLICK;
+                    xQueueSend(s_cola_acciones, &accion, 0);
                 }
             }
         }

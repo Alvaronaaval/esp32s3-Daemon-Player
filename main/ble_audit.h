@@ -68,10 +68,10 @@ void ble_scanner_limpiar(void);
 // Detector de BLE Spam (defensivo)
 // ===========================================================================
 typedef struct {
-    bool     alerta_activa;          // true si la ventana actual supera los umbrales
-    uint32_t pkts_ventana;           // Paquetes con firma de spam en la ventana actual (3s)
-    uint32_t macs_ventana;           // MACs distintas enviando firmas en la ventana actual
-    uint32_t total_alertas;          // Veces que ha saltado la alerta desde el inicio
+    bool     alerta_activa;          // true durante 3 s desde el último paquete que superó umbrales
+    uint32_t pkts_ventana;           // Paquetes con firma de spam en los últimos 3 s (ventana deslizante)
+    uint32_t macs_ventana;           // MACs distintas con firma en los últimos 10 s
+    uint32_t total_alertas;          // Episodios de ataque detectados desde el inicio
     uint32_t total_pkts_spam;        // Acumulado de paquetes con firma sospechosa
     uint32_t total_pkts_ble;         // Total de paquetes BLE vistos (prueba de vida)
     int8_t   ultimo_rssi;            // Potencia de la ultima trama sospechosa

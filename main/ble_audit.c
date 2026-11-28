@@ -63,19 +63,37 @@ static bool              s_scan_activo = false;
 static bool              s_stack_listo = false; // true cuando on_sync ha disparado
 
 // ===========================================================================
-// Estado interno del Detector de BLE Spam (ventana de 3 segundos)
+// Estado interno del Detector de BLE Spam
+// Ventana deslizante de 3 s dividida en 6 tramos de 500 ms.
 // ===========================================================================
-#define SPAM_VENTANA_MS       3000
-#define SPAM_MAX_MACS_VENTANA 24
-#define SPAM_UMBRAL_PKTS      30   // Inundacion por volumen en 3s
-#define SPAM_UMBRAL_MACS      5    // Rotacion de MACs sospechosa en 3s
-#define SPAM_UMBRAL_PKTS_MAC  12    // Minimo de paquetes acompanando la rotacion
+#define SPAM_VENTANA_MS          3000   // Ventana de paquetes (deslizante, 6 tramos)
+#define SPAM_VENTANA_MACS_MS     10000  // Ventana de rotación de identidad
+#define SPAM_TRAMO_MS            500
+#define SPAM_NUM_TRAMOS          (SPAM_VENTANA_MS / SPAM_TRAMO_MS)   // 6
+#define SPAM_ALERTA_HOLD_MS      3000   // La alerta se mantiene 3 s tras el último disparo
+#define SPAM_MAX_MACS_VENTANA    24
 
-static uint32_t s_spam_ventana_ini_ms = 0;
-static uint32_t s_spam_pkts_ventana   = 0;
-static uint8_t  s_spam_macs[SPAM_MAX_MACS_VENTANA][6];
-static int      s_spam_mac_cnt        = 0;
-static bool     s_spam_alerta_en_vent = false;
+// Regla 1 (principal): rotación de identidad + volumen mínimo.
+#define SPAM_UMBRAL_MACS         4      // MACs distintas con firma en 10 s
+#define SPAM_UMBRAL_PKTS         12     // Volumen mínimo en 3 s que las acompaña
+
+// Regla 2 (respaldo): inundación extrema, sin mirar MACs.
+// Medido: dos AirPods abriéndose a la vez dan 160-180 pkt/3 s -> margen de ~2x.
+#define SPAM_UMBRAL_PKTS_EXTREMO 300
+
+typedef struct {
+    uint32_t id_tramo;   // ahora_ms / SPAM_TRAMO_MS del tramo que guarda este hueco
+    uint32_t pkts;
+} spam_tramo_t;
+
+typedef struct {
+    uint8_t  addr[6];
+    uint32_t ultimo_ms;  // 0 = hueco libre
+} spam_mac_t;
+
+static spam_tramo_t s_spam_tramos[SPAM_NUM_TRAMOS];
+static spam_mac_t   s_spam_macs[SPAM_MAX_MACS_VENTANA];
+static uint32_t     s_spam_alerta_hasta_ms = 0;
 
 static uint32_t s_spam_total_alertas  = 0;
 static uint32_t s_spam_total_pkts     = 0;
@@ -197,51 +215,91 @@ static const char *detectar_firma_spam(const struct ble_hs_adv_fields *fields) {
     return NULL;
 }
 
-// Actualiza la ventana deslizante de 3s. Debe llamarse CON s_mutex tomado.
+// Suma un paquete con firma al tramo de 500 ms actual. Llamar CON s_mutex.
+static void spam_sumar_pkt(uint32_t ahora_ms) {
+    uint32_t id = ahora_ms / SPAM_TRAMO_MS;
+    spam_tramo_t *t = &s_spam_tramos[id % SPAM_NUM_TRAMOS];
+    if (t->id_tramo != id) {        // El hueco tenía un tramo viejo: lo reciclamos
+        t->id_tramo = id;
+        t->pkts = 0;
+    }
+    t->pkts++;
+}
+
+// Paquetes con firma en los últimos 3 s. Solo lectura. Llamar CON s_mutex.
+static uint32_t spam_pkts_en_ventana(uint32_t ahora_ms) {
+    uint32_t id_actual = ahora_ms / SPAM_TRAMO_MS;
+    uint32_t total = 0;
+    for (int i = 0; i < SPAM_NUM_TRAMOS; i++) {
+        if (id_actual - s_spam_tramos[i].id_tramo < SPAM_NUM_TRAMOS) {
+            total += s_spam_tramos[i].pkts;
+        }
+    }
+    return total;
+}
+
+// Registra/actualiza la MAC: reutiliza su hueco, uno libre/caducado o el más viejo.
+// No se hace break al encontrar un hueco libre: la MAC podría estar más adelante
+// y se duplicaría. Solo se corta cuando coincide la MAC.
+static void spam_registrar_mac(const uint8_t addr[6], uint32_t ahora_ms) {
+    int destino = -1, mas_vieja = 0;
+    for (int i = 0; i < SPAM_MAX_MACS_VENTANA; i++) {
+        spam_mac_t *m = &s_spam_macs[i];
+        if (m->ultimo_ms != 0 && memcmp(m->addr, addr, 6) == 0) { destino = i; break; }
+        bool libre = (m->ultimo_ms == 0) || (ahora_ms - m->ultimo_ms >= SPAM_VENTANA_MACS_MS);
+        if (libre && destino < 0) destino = i;
+        if (m->ultimo_ms < s_spam_macs[mas_vieja].ultimo_ms) mas_vieja = i;
+    }
+    if (destino < 0) destino = mas_vieja;
+    memcpy(s_spam_macs[destino].addr, addr, 6);
+    s_spam_macs[destino].ultimo_ms = ahora_ms;
+}
+
+// MACs distintas vistas con firma en los últimos 10 s. Solo lectura.
+static uint32_t spam_macs_en_ventana(uint32_t ahora_ms) {
+    uint32_t n = 0;
+    for (int i = 0; i < SPAM_MAX_MACS_VENTANA; i++) {
+        if (s_spam_macs[i].ultimo_ms != 0 &&
+            ahora_ms - s_spam_macs[i].ultimo_ms < SPAM_VENTANA_MACS_MS) n++;
+    }
+    return n;
+}
+
+// Procesa un paquete BLE para el detector de spam. Llamar CON s_mutex tomado.
 static void spam_procesar_paquete(const uint8_t addr[6], int8_t rssi,
                                   const struct ble_hs_adv_fields *fields,
                                   uint32_t ahora_ms) {
     s_spam_total_ble++;
 
-    // Si pasaron mas de 3 segundos desde el inicio de la ventana, reiniciamos ventana
-    if (s_spam_ventana_ini_ms == 0 || (ahora_ms - s_spam_ventana_ini_ms) >= SPAM_VENTANA_MS) {
-        s_spam_ventana_ini_ms = ahora_ms;
-        s_spam_pkts_ventana   = 0;
-        s_spam_mac_cnt        = 0;
-        s_spam_alerta_en_vent = false;
-    }
-
     const char *firma = detectar_firma_spam(fields);
     if (firma == NULL) return;
 
-    s_spam_pkts_ventana++;
     s_spam_total_pkts++;
     s_spam_ultimo_rssi = rssi;
     snprintf(s_spam_ultimo_tipo, sizeof(s_spam_ultimo_tipo), "%s", firma);
 
-    // Registrar MAC si no estaba ya en esta ventana de 3s
-    bool vista = false;
-    for (int i = 0; i < s_spam_mac_cnt; i++) {
-        if (memcmp(s_spam_macs[i], addr, 6) == 0) {
-            vista = true;
-            break;
-        }
-    }
-    if (!vista && s_spam_mac_cnt < SPAM_MAX_MACS_VENTANA) {
-        memcpy(s_spam_macs[s_spam_mac_cnt], addr, 6);
-        s_spam_mac_cnt++;
-    }
+    spam_sumar_pkt(ahora_ms);
+    spam_registrar_mac(addr, ahora_ms);
 
-    // Evaluar umbrales: o inundacion pura, o rotacion rapida de MACs
-    bool es_ataque = (s_spam_pkts_ventana >= SPAM_UMBRAL_PKTS) ||
-                     (s_spam_mac_cnt >= SPAM_UMBRAL_MACS && s_spam_pkts_ventana >= SPAM_UMBRAL_PKTS_MAC);
+    uint32_t pkts = spam_pkts_en_ventana(ahora_ms);
+    uint32_t macs = spam_macs_en_ventana(ahora_ms);
 
-    if (es_ataque && !s_spam_alerta_en_vent) {
-        s_spam_alerta_en_vent = true;
+    // Regla 1: rotación de identidad. Un dispositivo real mantiene su MAC
+    // (p. ej. AirPods al abrir el estuche) y no alerta por mucho que emita.
+    bool rotacion   = (macs >= SPAM_UMBRAL_MACS && pkts >= SPAM_UMBRAL_PKTS);
+    // Regla 2: inundación extrema, imposible para dispositivos legítimos.
+    bool inundacion = (pkts >= SPAM_UMBRAL_PKTS_EXTREMO);
+    bool es_ataque  = rotacion || inundacion;
+    if (!es_ataque) return;
+
+    bool ya_activa = (ahora_ms < s_spam_alerta_hasta_ms);
+    if (!ya_activa) {                 // Nuevo episodio de ataque
         s_spam_total_alertas++;
-        ESP_LOGW(TAG, "BLE SPAM DETECTADO: %s (pkts=%lu, macs=%d, rssi=%d)",
-                 firma, (unsigned long)s_spam_pkts_ventana, s_spam_mac_cnt, (int)rssi);
+        ESP_LOGW(TAG, "BLE SPAM DETECTADO [%s]: %s (pkts3s=%lu, macs10s=%lu, rssi=%d)",
+                 rotacion ? "ROTACION" : "INUNDACION",
+                 firma, (unsigned long)pkts, (unsigned long)macs, (int)rssi);
     }
+    s_spam_alerta_hasta_ms = ahora_ms + SPAM_ALERTA_HOLD_MS;   // Extiende la alerta
 }
 
 static int scan_event_cb(struct ble_gap_event *event, void *arg) {
@@ -455,14 +513,13 @@ void ble_scanner_limpiar(void) {
 
 void ble_spam_reset(void) {
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) != pdTRUE) return;
-    s_spam_ventana_ini_ms = (uint32_t)(esp_timer_get_time() / 1000);
-    s_spam_pkts_ventana   = 0;
-    s_spam_mac_cnt        = 0;
-    s_spam_alerta_en_vent = false;
-    s_spam_total_alertas  = 0;
-    s_spam_total_pkts     = 0;
-    s_spam_total_ble      = 0;
-    s_spam_ultimo_rssi    = 0;
+    memset(s_spam_tramos, 0, sizeof(s_spam_tramos));
+    memset(s_spam_macs,   0, sizeof(s_spam_macs));
+    s_spam_alerta_hasta_ms = 0;
+    s_spam_total_alertas   = 0;
+    s_spam_total_pkts      = 0;
+    s_spam_total_ble       = 0;
+    s_spam_ultimo_rssi     = 0;
     snprintf(s_spam_ultimo_tipo, sizeof(s_spam_ultimo_tipo), "NONE");
     xSemaphoreGive(s_mutex);
 }
@@ -471,18 +528,11 @@ void ble_spam_obtener_stats(ble_spam_stats_t *out) {
     memset(out, 0, sizeof(*out));
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return;
 
-    // Si lleva >3s sin llegar ningun paquete BLE, caducamos la alerta visual
+    // Solo lectura: la ventana se calcula al vuelo, ya no se modifica aquí
     uint32_t ahora_ms = (uint32_t)(esp_timer_get_time() / 1000);
-    if (s_spam_ventana_ini_ms > 0 && (ahora_ms - s_spam_ventana_ini_ms) >= SPAM_VENTANA_MS) {
-        s_spam_ventana_ini_ms = ahora_ms;
-        s_spam_pkts_ventana   = 0;
-        s_spam_mac_cnt        = 0;
-        s_spam_alerta_en_vent = false;
-    }
-
-    out->alerta_activa   = s_spam_alerta_en_vent;
-    out->pkts_ventana    = s_spam_pkts_ventana;
-    out->macs_ventana    = (uint32_t)s_spam_mac_cnt;
+    out->alerta_activa   = (ahora_ms < s_spam_alerta_hasta_ms);
+    out->pkts_ventana    = spam_pkts_en_ventana(ahora_ms);
+    out->macs_ventana    = spam_macs_en_ventana(ahora_ms);
     out->total_alertas   = s_spam_total_alertas;
     out->total_pkts_spam = s_spam_total_pkts;
     out->total_pkts_ble  = s_spam_total_ble;
