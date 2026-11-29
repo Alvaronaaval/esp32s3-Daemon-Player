@@ -82,3 +82,6 @@ pc_analyzer/capturas/
 *.suo
 # Visual Studio
 *.sln.docstates
+
+# Configuración local del editor (rutas y puerto de cada equipo)
+.vscode/

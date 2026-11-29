@@ -115,7 +115,7 @@ static const item_menu_t submenu_traffic[TOTAL_SUB_TRAFFIC] = {
     { "3. RETURN",         COLOR_GRIS_CLARO }
 };
 
-// Submenú de Bluetooth (ahora con el spoofer molón incluido)
+// Submenú de Bluetooth: escáner, spoofer de pruebas y detector de spam
 #define TOTAL_SUB_BLE 4
 static const item_menu_t submenu_ble[TOTAL_SUB_BLE] = {
     { "1. BLE SCANNER",    COLOR_MAGENTA },
