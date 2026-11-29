@@ -9,6 +9,8 @@
 #include "freertos/task.h"
 #include "ble_spoofer.h"
 #include "esp_timer.h"
+#include "esp_log.h"
+#include "sdkconfig.h"
 
 typedef enum {
     ESTADO_MENU_PRINCIPAL,
@@ -95,7 +97,7 @@ typedef struct {
 static const item_carrusel_t menu_carrusel[TOTAL_PRINCIPAL] = {
     { "WIFI",   "2.4GHZ AUDITOR",  COLOR_CYAN,     bmp_wifi },
     { "BLE",    "BLUETOOTH AUDIT", COLOR_MAGENTA,  bmp_ble  },
-    { "SPI",    "BUS MONITOR",     COLOR_VERDE,    bmp_spi  },
+    { "SPI",    "PLANNED: TFG",    COLOR_VERDE,    bmp_spi  },   // Bus monitor: trabajo futuro
     { "CONFIG", "TOUCH & SYSTEM",  COLOR_AMARILLO, bmp_gear }
 };
 
@@ -150,6 +152,27 @@ static int s_total_redes = 0;
 static ble_dispositivo_t s_ble_devs[BLE_MAX_DISPOSITIVOS];
 static int s_total_ble = 0;
 
+// Marcas de tiempo de la última sesión de cada herramienta, para la exportación
+// (ms desde el arranque; 0 = no se ha usado todavía)
+static uint32_t    s_t_wifi_scan_ms  = 0;
+static uint32_t    s_t_mon_ini_ms    = 0;
+static uint32_t    s_t_mon_fin_ms    = 0;
+static const char *s_mon_herramienta = "NONE";      // "SNIFFER" | "DEAUTH"
+static uint32_t    s_t_ble_scan_ms   = 0;
+static uint32_t    s_ble_scan_dur_ms = 0;
+static uint32_t    s_t_spam_ini_ms   = 0;
+static uint32_t    s_t_spam_fin_ms   = 0;
+
+static uint32_t uptime_ms(void) {
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+// Duración de una sesión; si sigue abierta (fin == 0) cuenta hasta ahora
+static uint32_t duracion_sesion(uint32_t ini, uint32_t fin) {
+    if (ini == 0) return 0;
+    return (fin >= ini ? fin : uptime_ms()) - ini;
+}
+
 // Flag para no registrar mil toques si el usuario deja el dedo pegado
 static bool s_esperando_soltar_touch = false;
 
@@ -181,14 +204,7 @@ static void dibujar_barra_estado_daemon(uint16_t color_linea) {
     lcd_draw_rect_fill(s_spi, 0, 32, LCD_WIDTH, 2, color_linea);
 
     lcd_draw_string(s_spi, 8, 12, "ESP32 DAEMON PLAYER", COLOR_BLANCO, COLOR_GRIS_OSC, 1);
-
-    // Batería falsilla por ahora para rellenar hueco
-    lcd_draw_rect_fill(s_spi, 200, 9, 26, 2, COLOR_BLANCO);
-    lcd_draw_rect_fill(s_spi, 200, 21, 26, 2, COLOR_BLANCO);
-    lcd_draw_rect_fill(s_spi, 200, 9, 2, 14, COLOR_BLANCO);
-    lcd_draw_rect_fill(s_spi, 224, 9, 2, 14, COLOR_BLANCO);
-    lcd_draw_rect_fill(s_spi, 226, 13, 3, 6, COLOR_BLANCO);
-    lcd_draw_rect_fill(s_spi, 204, 13, 18, 6, COLOR_VERDE);
+    // (Sin indicador de batería: no hay medición real del nivel de carga)
 }
 
 static void actualizar_carrusel_principal(int seleccionado, bool redibujar_fondo) {
@@ -404,6 +420,7 @@ static void ejecutar_escaneo_wifi_ui(int *seleccion) {
     lcd_draw_string(s_spi, 20, 155, "CHANNELS 1 TO 13", COLOR_GRIS_CLARO, COLOR_NEGRO, 2);
 
     s_total_redes = wifi_audit_escanear(s_redes, MAX_REDES_WIFI);
+    s_t_wifi_scan_ms = uptime_ms();
 
     // Evitamos toques/giros fantasma acumulados durante el escaneo
     xQueueReset(s_cola);
@@ -672,6 +689,7 @@ static void ejecutar_refresco_ble_ui(int *seleccion) {
     lcd_draw_rect_fill(s_spi, 30, 180, 180, 14, COLOR_GRIS_OSC);
 
     ble_scanner_limpiar();
+    uint32_t t_ini_scan = uptime_ms();
     ble_scanner_iniciar();
 
     // Actualizamos la barra de progreso poquito a poco
@@ -687,6 +705,8 @@ static void ejecutar_refresco_ble_ui(int *seleccion) {
     // Congelamos la foto para que el usuario pueda mirarla tranquilo
     ble_scanner_detener();
     s_total_ble = ble_scanner_leer(s_ble_devs, BLE_MAX_DISPOSITIVOS);
+    s_t_ble_scan_ms   = t_ini_scan;
+    s_ble_scan_dur_ms = uptime_ms() - t_ini_scan;
 
     // Evitamos toques fantasma que se hayan acumulado en la espera
     xQueueReset(s_cola);
@@ -752,10 +772,11 @@ static void mostrar_detalle_ble(int idx) {
 static void mostrar_pantalla_ejecucion(int index) {
     lcd_fill_color(s_spi, COLOR_NEGRO);
     lcd_draw_rect_fill(s_spi, 0, 0, LCD_WIDTH, 45, menu_carrusel[index].color_acento);
-    lcd_draw_string(s_spi, 50, 15, "ACTIVE MODE", COLOR_NEGRO, menu_carrusel[index].color_acento, 2);
+    // Pantalla para herramientas aún no implementadas (p. ej. SPI Bus Monitor)
+    lcd_draw_string(s_spi, 30, 15, "NOT AVAILABLE", COLOR_NEGRO, menu_carrusel[index].color_acento, 2);
 
-    lcd_draw_string(s_spi, 20, 120, "RUNNING:", COLOR_GRIS_CLARO, COLOR_NEGRO, 2);
-    lcd_draw_string(s_spi, 20, 155, menu_carrusel[index].nombre_corto, menu_carrusel[index].color_acento, COLOR_NEGRO, 2);
+    lcd_draw_string(s_spi, 20, 120, menu_carrusel[index].nombre_corto, menu_carrusel[index].color_acento, COLOR_NEGRO, 2);
+    lcd_draw_string(s_spi, 20, 155, "PLANNED FOR THE TFG", COLOR_GRIS_CLARO, COLOR_NEGRO, 1);
 
     lcd_draw_string(s_spi, 25, 260, "CLICK TO EXIT", COLOR_GRIS_CLARO, COLOR_NEGRO, 1);
 }
@@ -859,23 +880,65 @@ static void exportar_auditoria_uart(void) {
     ble_spam_stats_t bspam;
     ble_spam_obtener_stats(&bspam);
 
-    printf("\n===AUDIT_JSON_START===\n");
-    printf("{\"wifi_networks\":[");
+    // Silenciamos los logs de otras tareas (NimBLE, Wi-Fi...) para que no
+    // se cuelen a mitad de la línea JSON y la corrompan
+    esp_log_level_set("*", ESP_LOG_NONE);
 
+    // static: 32 eventos x 28 B no deben ir a la pila de la tarea de UI
+    static evento_deauth_t evs[MAX_EVENTOS_DEAUTH];
+    int n_ev = wifi_monitor_leer_eventos(evs, MAX_EVENTOS_DEAUTH);   // más reciente primero
+
+    printf("\n===AUDIT_JSON_START===\n");
+
+    // --- Metadatos: permiten a la IA saber cuándo se tomó cada dato ---
+    printf("{\"meta\":{\"schema\":2,\"uptime_ms\":%lu},", (unsigned long)uptime_ms());
+    printf("\"wifi_scan\":{\"t_ms\":%lu},", (unsigned long)s_t_wifi_scan_ms);
+
+    // --- Redes Wi-Fi ---
+    printf("\"wifi_networks\":[");
     for (int i = 0; i < s_total_redes; i++) {
         const char *riesgo_txt = (s_redes[i].riesgo == RIESGO_ALTO) ? "HIGH" :
                                  (s_redes[i].riesgo == RIESGO_MEDIO) ? "MEDIUM" : "LOW";
+        char bssid[20];
+        wifi_mac_a_texto(s_redes[i].bssid, bssid, sizeof(bssid));
         printf("%s{\"ssid\":", (i > 0) ? "," : "");
         json_print_escaped(s_redes[i].ssid);
-        printf(",\"ch\":%d,\"rssi\":%d,\"sec\":", (int)s_redes[i].canal, (int)s_redes[i].rssi);
+        printf(",\"bssid\":\"%s\",\"ch\":%d,\"rssi\":%d,\"sec\":",
+               bssid, (int)s_redes[i].canal, (int)s_redes[i].rssi);
         json_print_escaped(s_redes[i].seguridad_txt);
         printf(",\"risk\":\"%s\"}", riesgo_txt);
     }
 
-    printf("],\"wifi_monitor\":{\"deauth_total\":%lu,\"last_deauth_ch\":%d,\"pkts\":%lu},",
+    // --- Monitor (Sniffer / Deauth): última sesión ---
+    printf("],\"wifi_monitor\":{\"tool\":\"%s\",\"t_start_ms\":%lu,\"duration_ms\":%lu,"
+           "\"pkts\":%lu,\"deauth_total\":%lu,\"deauth_broadcast_total\":%lu,\"last_deauth_ch\":%d",
+           s_mon_herramienta,
+           (unsigned long)s_t_mon_ini_ms,
+           (unsigned long)duracion_sesion(s_t_mon_ini_ms, s_t_mon_fin_ms),
+           (unsigned long)wstats.total_pkts,
            (unsigned long)wstats.deauth_total,
-           (int)wstats.ultimo_canal_deauth,
-           (unsigned long)wstats.total_pkts);
+           (unsigned long)wstats.deauth_broadcast_total,
+           (int)wstats.ultimo_canal_deauth);
+
+    printf(",\"events\":[");
+    for (int i = 0; i < n_ev; i++) {
+        char src[20], dst[20], bss[20];
+        wifi_mac_a_texto(evs[i].src, src, sizeof(src));
+        wifi_mac_a_texto(evs[i].dst, dst, sizeof(dst));
+        wifi_mac_a_texto(evs[i].bssid, bss, sizeof(bss));
+        printf("%s{\"t_ms\":%lu,\"ch\":%u,\"type\":\"%s\",\"src\":\"%s\",\"dst\":\"%s\","
+               "\"bssid\":\"%s\",\"reason\":%u,\"broadcast\":%s,\"protected\":%s}",
+               (i > 0) ? "," : "", (unsigned long)evs[i].t_ms, (unsigned)evs[i].canal,
+               evs[i].disassoc ? "DISASSOC" : "DEAUTH", src, dst, bss,
+               (unsigned)evs[i].reason,
+               evs[i].broadcast ? "true" : "false",
+               evs[i].protegido ? "true" : "false");
+    }
+    printf("]},");
+
+    // --- BLE ---
+    printf("\"ble_scan\":{\"t_ms\":%lu,\"duration_ms\":%lu},",
+           (unsigned long)s_t_ble_scan_ms, (unsigned long)s_ble_scan_dur_ms);
 
     printf("\"ble_devices\":[");
     for (int i = 0; i < s_total_ble; i++) {
@@ -888,21 +951,25 @@ static void exportar_auditoria_uart(void) {
         json_print_escaped(d->nombre);
         printf(",\"vendor\":");
         json_print_escaped((d->company_id != 0xFFFF) ? d->company_nombre : "N/A");
-        printf(",\"rssi\":%d,\"pkts\":%lu,\"suspicious\":%s,\"reason\":",
+        printf(",\"rssi\":%d,\"pkts\":%lu,\"seen_ms\":%lu,\"suspicious\":%s,\"reason\":",
                (int)d->rssi,
                (unsigned long)d->pkt_total,
+               (unsigned long)(d->ultimo_ms - d->primer_ms),
                d->sospechoso ? "true" : "false");
         json_print_escaped(d->motivo);
         printf("}");
     }
 
-    printf("],\"ble_spam\":{\"alerts\":%lu,\"spam_pkts\":%lu,\"all_ble_pkts\":%lu,\"last_type\":",
+    printf("],\"ble_spam\":{\"duration_ms\":%lu,\"alerts\":%lu,\"spam_pkts\":%lu,\"all_ble_pkts\":%lu,\"last_type\":",
+           (unsigned long)duracion_sesion(s_t_spam_ini_ms, s_t_spam_fin_ms),
            (unsigned long)bspam.total_alertas,
            (unsigned long)bspam.total_pkts_spam,
            (unsigned long)bspam.total_pkts_ble);
     json_print_escaped(bspam.ultimo_ataque);
     printf("}}\n===AUDIT_JSON_END===\n");
     fflush(stdout);
+
+    esp_log_level_set("*", CONFIG_LOG_DEFAULT_LEVEL);   // Restaurar nivel por defecto
 
     // Confirmacion visual en pantalla
     lcd_draw_rect_fill(s_spi, 0, 95, LCD_WIDTH, 160, COLOR_NEGRO);
@@ -971,7 +1038,8 @@ static void actualizar_estado_spoofer(ble_spoof_perfil_t perfil) {
 
         // Subimos el contador para que vean que la cosa avanza
         char buf_cnt[40];
-        snprintf(buf_cnt, sizeof(buf_cnt), "BEACONS: %-10lu", (unsigned long)ble_spoofer_beacons_emitidos());
+        // Estimación (tiempo / intervalo), no un recuento real del controlador
+        snprintf(buf_cnt, sizeof(buf_cnt), "EST. BEACONS: %-6lu", (unsigned long)ble_spoofer_beacons_emitidos());
         lcd_draw_string(s_spi, 14, 214, buf_cnt, COLOR_CYAN, COLOR_NEGRO, 1);
 
         char buf_pl[40];
@@ -1293,6 +1361,9 @@ static void tarea_interfaz(void *pvParameters) {
                         canal_hopping = 1;
                         iniciar_pantalla_sniffer();
                         wifi_monitor_iniciar(canal_hopping);
+                        s_mon_herramienta = "SNIFFER";
+                        s_t_mon_ini_ms = uptime_ms();
+                        s_t_mon_fin_ms = 0;
                     } else if (op_sub_traffic == 1) {
                         estado_actual = ESTADO_WIFI_DEAUTH;
                         canal_fijo_deauth = 0;     
@@ -1300,6 +1371,9 @@ static void tarea_interfaz(void *pvParameters) {
                         pico_deauth = 0;
                         iniciar_pantalla_deauth();
                         wifi_monitor_iniciar(canal_hopping);
+                        s_mon_herramienta = "DEAUTH";
+                        s_t_mon_ini_ms = uptime_ms();
+                        s_t_mon_fin_ms = 0;
                     } else if (op_sub_traffic == 2) {
                         estado_actual = ESTADO_SUBMENU_WIFI;
                         render_menu_completo(submenu_wifi, TOTAL_SUB_WIFI, op_sub_wifi, "WIFI AUDIT", COLOR_CYAN);
@@ -1339,6 +1413,8 @@ static void tarea_interfaz(void *pvParameters) {
                     } else if (op_sub_ble == 2) {
                         estado_actual = ESTADO_BLE_SPAM;
                         ble_spam_reset();
+                        s_t_spam_ini_ms = uptime_ms();
+                        s_t_spam_fin_ms = 0;
                         iniciar_pantalla_ble_spam();
                         ble_scanner_iniciar();
                         actualizar_pantalla_ble_spam();
@@ -1444,6 +1520,7 @@ static void tarea_interfaz(void *pvParameters) {
             } else if (estado_actual == ESTADO_BLE_SPAM) {
                 if (accion == ACCION_CLICK || accion == ACCION_CLICK_LARGO) {
                     ble_scanner_detener();
+                    s_t_spam_fin_ms = uptime_ms();
                     estado_actual = ESTADO_SUBMENU_BLE;
                     render_menu_completo(submenu_ble, TOTAL_SUB_BLE, op_sub_ble, "BLE AUDIT", COLOR_MAGENTA);
                     continue;
@@ -1487,6 +1564,7 @@ static void tarea_interfaz(void *pvParameters) {
             } else if (estado_actual == ESTADO_WIFI_SNIFFER) {
                 if (accion == ACCION_CLICK || accion == ACCION_CLICK_LARGO) {
                     wifi_monitor_detener();
+                    s_t_mon_fin_ms = uptime_ms();
                     estado_actual = ESTADO_SUBMENU_TRAFFIC;
                     render_menu_completo(submenu_traffic, TOTAL_SUB_TRAFFIC, op_sub_traffic, "TRAFFIC ANALYZ", COLOR_VERDE);
                     continue;
@@ -1501,6 +1579,7 @@ static void tarea_interfaz(void *pvParameters) {
             } else if (estado_actual == ESTADO_WIFI_DEAUTH) {
                 if (accion == ACCION_CLICK || accion == ACCION_CLICK_LARGO) {
                     wifi_monitor_detener();
+                    s_t_mon_fin_ms = uptime_ms();
                     estado_actual = ESTADO_SUBMENU_TRAFFIC;
                     render_menu_completo(submenu_traffic, TOTAL_SUB_TRAFFIC, op_sub_traffic, "TRAFFIC ANALYZ", COLOR_VERDE);
                     continue;

@@ -1,53 +1,158 @@
-| Supported Targets | ESP32 | ESP32-C2 | ESP32-C3 | ESP32-C5 | ESP32-C6 | ESP32-C61 | ESP32-H2 | ESP32-H21 | ESP32-H4 | ESP32-P4 | ESP32-S2 | ESP32-S3 | ESP32-S31 | Linux |
-| ----------------- | ----- | -------- | -------- | -------- | -------- | --------- | -------- | --------- | -------- | -------- | -------- | -------- | --------- | ----- |
+# ESP32-S3 Daemon Player
 
-# Hello World Example
+Dispositivo portátil de auditoría inalámbrica basado en un ESP32-S3. Escucha de forma pasiva el tráfico Wi-Fi de 2,4 GHz y Bluetooth Low Energy, detecta comportamientos típicos de ataque directamente en la placa y permite exportar cada sesión al PC, donde un script en Python genera un informe de auditoría con un modelo de lenguaje que se ejecuta en local.
 
-Starts a FreeRTOS task to print "Hello World".
+Proyecto de la asignatura Proyectos de Ciberseguridad (U-tad), base del futuro Trabajo de Fin de Grado.
 
-(See the README.md file in the upper level 'examples' directory for more information about examples.)
+## Funcionalidades
 
-## How to use example
+**Wi-Fi**
 
-Follow detailed instructions provided specifically for this example.
+- Network Finder: lista táctil de redes cercanas con canal, señal y cifrado. Al tocar una red se abre su ficha (NET INSPECTOR) con el BSSID y una valoración del cifrado.
+- Sniffer: recuento de paquetes y beacons por canal en tiempo real, con cambio de canal desde la pantalla.
+- Deauth Detect: detecta ráfagas de tramas de desautenticación y desasociación, guarda canal, código de motivo, origen y destino, y muestra el pico por cada 200 ms.
 
-Select the instructions depending on Espressif chip installed on your development board:
+**Bluetooth LE**
 
-- [ESP32 Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/stable/get-started/index.html)
-- [ESP32-S2 Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s2/get-started/index.html)
+- BLE Scanner: lista de dispositivos con fabricante, tipo de dirección y valoración de privacidad.
+- Spam Detect: detector de spam de anuncios BLE (ventanas emergentes falsas en Apple, Samsung, Windows y Android). Usa una ventana deslizante con dos reglas: rotación de direcciones (4 o más MACs en 10 s y al menos 12 paquetes en 3 s) e inundación (300 o más paquetes en 3 s). Reconoce las firmas de Apple, Samsung, Microsoft Swift Pair y Google Fast Pair.
+- BLE Spoofer: emisor de anuncios de prueba, pensado únicamente para validar el detector en un entorno controlado.
 
+**Exportación y análisis con IA**
 
-## Example folder contents
+- Export to PC: envía la sesión completa por USB como un JSON delimitado entre `===AUDIT_JSON_START===` y `===AUDIT_JSON_END===`, con los logs silenciados durante el envío.
+- `pc_analyzer/audit_analyzer.py`: recibe el JSON, lo guarda como evidencia, lo sanea, calcula los hallazgos de forma determinista y pide al modelo que redacte el informe en castellano.
 
-The project **hello_world** contains one source file in C language [hello_world_main.c](main/hello_world_main.c). The file is located in folder [main](main).
+## Hardware
 
-ESP-IDF projects are built using CMake. The project build configuration is contained in `CMakeLists.txt` files that provide set of directives and instructions describing the project's source files and targets (executable, library, or both).
+| Componente | Modelo |
+| --- | --- |
+| Microcontrolador | ESP32-S3-DevKitC-1 N16R8 (16 MB flash, 8 MB PSRAM octal) |
+| Pantalla | ST7789 240×320 por SPI |
+| Panel táctil | XPT2046 (comparte el bus SPI2) |
+| Encoder | EC11 con pulsador |
 
-Below is short explanation of remaining files in the project folder.
+| Señal | GPIO |
+| --- | --- |
+| SPI2 MOSI / MISO / SCLK | 11 / 13 / 12 |
+| LCD CS / DC / RST | 10 / 9 / 14 |
+| Táctil CS / IRQ | 1 / 2 |
+| Encoder CLK / DT / SW | 6 / 7 / 5 |
+
+## Estructura del proyecto
 
 ```
 ├── CMakeLists.txt
-├── pytest_hello_world.py      Python script used for automated testing
+├── sdkconfig.defaults        Configuración base (flash 16 MB, PSRAM, NimBLE, 1000 Hz)
 ├── main
-│   ├── CMakeLists.txt
-│   └── hello_world_main.c
-└── README.md                  This is the file you are currently reading
+│   ├── main.c                Arranque e inicialización
+│   ├── ui.c / ui.h           Máquina de estados de la interfaz y exportación JSON
+│   ├── wifi_audit.c / .h     Escaneo, sniffer y detector de desautenticación
+│   ├── ble_audit.c / .h      Escáner BLE y detector de spam
+│   ├── ble_spoofer.c / .h    Emisor de anuncios de prueba
+│   ├── st7789.c / .h         Driver de la pantalla
+│   ├── touch.c / .h          Driver táctil y calibración (guardada en NVS)
+│   ├── encoder.c / .h        Encoder con click corto y pulsación larga
+│   └── font5x7.h             Fuente de mapa de bits
+└── pc_analyzer
+    ├── audit_analyzer.py     Recepción, saneado y análisis con IA
+    ├── requirements.txt
+    └── capturas/             Evidencias e informes generados (ignorada por git)
 ```
 
-For more information on structure and contents of ESP-IDF projects, please refer to Section [Build System](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/build-system.html) of the ESP-IDF Programming Guide.
+## Compilar y flashear el firmware
 
-## Troubleshooting
+Requiere ESP-IDF 6.1.
 
-* Program upload failure
+```bash
+idf.py set-target esp32s3
+idf.py build
+idf.py -p COM3 flash
+```
 
-    * Hardware connection is not correct: run `idf.py -p PORT monitor`, and reboot your board to see if there are any output logs.
-    * The baud rate for downloading is too high: lower your baud rate in the `menuconfig` menu, and try again.
+Para ver los logs sin reiniciar la placa (y sin perder los datos de la sesión):
 
-## Technical support and feedback
+```bash
+idf.py -p COM3 monitor --no-reset
+```
 
-Please use the following feedback channels:
+## Uso del dispositivo
 
-* For technical queries, go to the [esp32.com](https://esp32.com/) forum
-* For a feature request or bug report, create a [GitHub issue](https://github.com/espressif/esp-idf/issues)
+El menú principal es un carrusel con las secciones WIFI, BLE, SPI (reservada para el TFG) y CONFIG. Todo se maneja indistintamente con la pantalla táctil o con el encoder: girar para moverse, click para entrar y pulsación larga (700 ms) para volver atrás desde cualquier pantalla. En el primer arranque conviene calibrar el táctil desde CONFIG > CALIBRATE.
 
-We will get back to you as soon as possible.
+Para exportar una sesión: CONFIG > EXPORT TO PC, con el analizador ya escuchando en el PC.
+
+## Analizador en el PC
+
+### Instalación
+
+```bash
+cd pc_analyzer
+python -m venv .venv
+.venv\Scripts\activate          # en Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+Además hace falta [Ollama](https://ollama.com) con un modelo descargado. El proyecto se ha validado con `qwen3:14b`:
+
+```bash
+ollama pull qwen3:14b
+```
+
+### Ejecución
+
+```powershell
+$env:AI_MODEL = "qwen3:14b"
+python audit_analyzer.py COM3
+```
+
+Antes de lanzarlo hay que cerrar el monitor serie de ESP-IDF, ya que el puerto solo puede abrirlo un programa. El script abre el puerto sin reiniciar la placa, espera la exportación y genera en `capturas/`:
+
+- `captura_<fecha>.json`: evidencia original.
+- `wifi_<fecha>.csv`, `ble_<fecha>.csv`, `deauth_<fecha>.csv`: tablas para revisar a mano.
+- `informe_ia_<fecha>_<modelo>_<hora>.md`: informe generado.
+- `comparativa_modelos.csv`: tiempos y tokens de cada ejecución.
+
+Para reanalizar una captura ya guardada sin usar la placa:
+
+```bash
+python audit_analyzer.py --archivo capturas/captura_<fecha>.json
+```
+
+### Variables de entorno
+
+| Variable | Por defecto | Uso |
+| --- | --- | --- |
+| `ESP32_PORT` | `COM5` | Puerto serie si no se pasa como argumento |
+| `ESP32_BAUD` | `115200` | Velocidad del puerto |
+| `AI_PROVIDER` | `ollama` | `ollama` (local) u `openai` |
+| `AI_MODEL` | `llama3.2` | Modelo a usar (si no está instalado, el script lista los disponibles) |
+| `AI_CTX` | `16384` | Ventana de contexto que se pide a Ollama |
+| `AI_SEED` | `42` | Semilla para resultados reproducibles (temperatura 0) |
+| `AI_THINK` | `false` | Activa el modo de razonamiento si el modelo lo soporta |
+| `AI_TIMEOUT` | `300` | Tiempo máximo de espera en segundos |
+| `AI_API_KEY` | vacío | Solo para el proveedor `openai` |
+
+## Protección del componente de IA
+
+- **Ejecución local:** con Ollama ningún dato capturado sale del equipo. El proveedor `openai` existe como alternativa, pero envía los datos saneados a un servicio externo y no se recomienda.
+- **Seudónimos:** las direcciones MAC se sustituyen por un HMAC-SHA256 con una sal aleatoria por ejecución, conservando solo el prefijo del fabricante.
+- **Saneado:** los SSID y nombres BLE los controla cualquiera que emita, así que se limpian y se acotan antes de llegar al modelo.
+- **Inyección de prompt:** los datos van dentro de una etiqueta `<telemetry_data>` y el prompt de sistema obliga a tratarlos solo como datos.
+- **Hallazgos deterministas:** gemelos malvados, redes abiertas, interpretación de la desautenticación y spam BLE se calculan en Python. El modelo redacta, no decide.
+- **Control de contexto:** el script estima el tamaño del prompt y avisa si podría quedar truncado (Ollama recorta por defecto a 2048 tokens sin avisar).
+
+## Problemas frecuentes
+
+- **`PermissionError` al abrir el puerto:** el monitor de ESP-IDF o otro programa lo tiene abierto. Ciérralo y vuelve a lanzar el script.
+- **Error 404 de Ollama:** el modelo indicado en `AI_MODEL` no está instalado. Revisa `ollama list`.
+- **La placa se reinicia al abrir el monitor:** usa `--no-reset` para no perder la sesión.
+- **Informe incompleto o en inglés:** el prompt se ha truncado. Sube `AI_CTX`.
+
+## Aviso legal
+
+Herramienta con fines educativos y defensivos. Úsala solo sobre redes y dispositivos propios o con autorización expresa. El BLE Spoofer debe emplearse únicamente en un entorno controlado para probar el detector.
+
+## Autor
+
+Álvaro Naval · Grado en Ingeniería del Software, especialidad en Ciberseguridad · U-tad

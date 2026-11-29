@@ -6,7 +6,7 @@
 
 #define MAX_REDES_WIFI 20
 #define MAX_CANALES_WIFI 13
-#define MAX_EVENTOS_DEAUTH 8
+#define MAX_EVENTOS_DEAUTH 32   // 28 B por evento -> ~900 B de RAM
 
 typedef enum {
     RIESGO_BAJO,   // WPA2-CCMP / WPA3 / Enterprise (Verde)

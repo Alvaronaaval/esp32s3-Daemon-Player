@@ -89,6 +89,9 @@ static void rotacion_identidad_cb(void *arg) {
 
     ble_addr_t new_addr;
     if (ble_hs_id_gen_rnd(1, &new_addr) == 0) {
+        // Dirección aleatoria ESTÁTICA (Core Spec Vol 6, Part B, 1.3.2.1): los dos bits
+        // más significativos deben ser 11 (0xC0-0xFF). Forzamos 0xF0 por margen; es lo
+        // que hace que iOS la acepte como dirección válida, no un filtro propio de Apple.
         new_addr.val[5] = (new_addr.val[5] & 0x0F) | 0xF0;
         ble_hs_id_set_rnd(new_addr.val);
         
@@ -129,6 +132,9 @@ bool ble_spoofer_iniciar(ble_spoof_perfil_t perfil, bool agresivo) {
     
     rc = ble_hs_id_gen_rnd(1, &rnd_addr);
     if (rc == 0) {
+        // Dirección aleatoria ESTÁTICA (Core Spec Vol 6, Part B, 1.3.2.1): los dos bits
+        // más significativos deben ser 11 (0xC0-0xFF). Forzamos 0xF0 por margen; es lo
+        // que hace que iOS la acepte como dirección válida, no un filtro propio de Apple.
         rnd_addr.val[5] = (rnd_addr.val[5] & 0x0F) | 0xF0;
         rc = ble_hs_id_set_rnd(rnd_addr.val);
         if (rc != 0) {
