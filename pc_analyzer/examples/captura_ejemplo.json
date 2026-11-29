@@ -1,0 +1,361 @@
+{
+  "meta": {
+    "schema": 2,
+    "uptime_ms": 3636831
+  },
+  "wifi_scan": {
+    "t_ms": 3390205
+  },
+  "wifi_networks": [
+    {
+      "ssid": "NETWORK-01",
+      "bssid": "E4:4E:12:A5:4D:CA",
+      "ch": 8,
+      "rssi": -80,
+      "sec": "WPA2",
+      "risk": "LOW"
+    },
+    {
+      "ssid": "NETWORK-02",
+      "bssid": "AC:B6:87:18:25:30",
+      "ch": 1,
+      "rssi": -82,
+      "sec": "WPA2",
+      "risk": "LOW"
+    },
+    {
+      "ssid": "NETWORK-03",
+      "bssid": "74:93:DA:BB:1D:6D",
+      "ch": 6,
+      "rssi": -85,
+      "sec": "WPA2",
+      "risk": "LOW"
+    },
+    {
+      "ssid": "NETWORK-04",
+      "bssid": "44:3B:14:13:2C:DE",
+      "ch": 11,
+      "rssi": -86,
+      "sec": "WPA2",
+      "risk": "LOW"
+    },
+    {
+      "ssid": "NETWORK-05",
+      "bssid": "F4:FC:49:D6:23:7B",
+      "ch": 8,
+      "rssi": -88,
+      "sec": "WPA2",
+      "risk": "LOW"
+    },
+    {
+      "ssid": "NETWORK-06",
+      "bssid": "AE:15:A2:2E:D9:1E",
+      "ch": 4,
+      "rssi": -91,
+      "sec": "WPA2",
+      "risk": "LOW"
+    },
+    {
+      "ssid": "<RED OCULTA>",
+      "bssid": "AC:15:A2:3F:72:1F",
+      "ch": 4,
+      "rssi": -92,
+      "sec": "WPA2",
+      "risk": "LOW"
+    },
+    {
+      "ssid": "NETWORK-07",
+      "bssid": "50:4F:3B:CB:19:71",
+      "ch": 12,
+      "rssi": -92,
+      "sec": "WPA/WPA2",
+      "risk": "MEDIUM"
+    },
+    {
+      "ssid": "NETWORK-08",
+      "bssid": "58:76:AC:17:44:94",
+      "ch": 13,
+      "rssi": -92,
+      "sec": "WPA2",
+      "risk": "LOW"
+    },
+    {
+      "ssid": "NETWORK-09",
+      "bssid": "E6:AB:89:D6:49:3C",
+      "ch": 11,
+      "rssi": -94,
+      "sec": "WPA2",
+      "risk": "LOW"
+    },
+    {
+      "ssid": "NETWORK-10",
+      "bssid": "84:3C:99:9D:5C:34",
+      "ch": 1,
+      "rssi": -95,
+      "sec": "WPA2/3",
+      "risk": "MEDIUM"
+    },
+    {
+      "ssid": "NETWORK-11",
+      "bssid": "D4:60:E3:60:BE:31",
+      "ch": 12,
+      "rssi": -95,
+      "sec": "WPA2",
+      "risk": "LOW"
+    }
+  ],
+  "wifi_monitor": {
+    "tool": "DEAUTH",
+    "t_start_ms": 3422637,
+    "duration_ms": 13239,
+    "pkts": 211,
+    "deauth_total": 0,
+    "deauth_broadcast_total": 0,
+    "last_deauth_ch": 0,
+    "events": []
+  },
+  "ble_scan": {
+    "t_ms": 3442302,
+    "duration_ms": 2546
+  },
+  "ble_devices": [
+    {
+      "mac": "69:15:A7:20:1E:69",
+      "mac_type": "RPA",
+      "name": "",
+      "vendor": "Desconocido",
+      "rssi": -64,
+      "pkts": 12,
+      "seen_ms": 2359,
+      "suspicious": false,
+      "reason": ""
+    },
+    {
+      "mac": "7B:E6:3C:FE:DA:A0",
+      "mac_type": "RPA",
+      "name": "",
+      "vendor": "Apple",
+      "rssi": -41,
+      "pkts": 8,
+      "seen_ms": 2482,
+      "suspicious": false,
+      "reason": ""
+    },
+    {
+      "mac": "3D:09:E0:EE:E8:B9",
+      "mac_type": "NRPA",
+      "name": "",
+      "vendor": "Microsoft",
+      "rssi": -69,
+      "pkts": 18,
+      "seen_ms": 2426,
+      "suspicious": true,
+      "reason": "NRPA: MAC no rastreable"
+    },
+    {
+      "mac": "12:53:F4:99:7F:5C",
+      "mac_type": "NRPA",
+      "name": "",
+      "vendor": "Microsoft",
+      "rssi": -73,
+      "pkts": 20,
+      "seen_ms": 2416,
+      "suspicious": true,
+      "reason": "NRPA: MAC no rastreable"
+    },
+    {
+      "mac": "22:27:B2:7C:29:99",
+      "mac_type": "NRPA",
+      "name": "",
+      "vendor": "N/A",
+      "rssi": -79,
+      "pkts": 14,
+      "seen_ms": 2152,
+      "suspicious": true,
+      "reason": "NRPA: MAC no rastreable"
+    },
+    {
+      "mac": "E4:98:BB:FD:AF:E5",
+      "mac_type": "PUB",
+      "name": "DEVICE-AFE5",
+      "vendor": "N/A",
+      "rssi": -97,
+      "pkts": 2,
+      "seen_ms": 1799,
+      "suspicious": false,
+      "reason": ""
+    },
+    {
+      "mac": "70:F8:F7:93:25:3C",
+      "mac_type": "RPA",
+      "name": "",
+      "vendor": "Apple",
+      "rssi": -71,
+      "pkts": 7,
+      "seen_ms": 2178,
+      "suspicious": false,
+      "reason": ""
+    },
+    {
+      "mac": "63:C7:EB:D6:54:AF",
+      "mac_type": "RPA",
+      "name": "",
+      "vendor": "Apple",
+      "rssi": -82,
+      "pkts": 9,
+      "seen_ms": 2206,
+      "suspicious": false,
+      "reason": ""
+    },
+    {
+      "mac": "54:01:0B:4D:FA:D7",
+      "mac_type": "RPA",
+      "name": "",
+      "vendor": "N/A",
+      "rssi": -94,
+      "pkts": 8,
+      "seen_ms": 2327,
+      "suspicious": false,
+      "reason": ""
+    },
+    {
+      "mac": "F8:5A:1F:14:27:A0",
+      "mac_type": "RND",
+      "name": "",
+      "vendor": "Apple",
+      "rssi": -86,
+      "pkts": 1,
+      "seen_ms": 0,
+      "suspicious": false,
+      "reason": ""
+    },
+    {
+      "mac": "09:78:AA:AE:B3:FE",
+      "mac_type": "NRPA",
+      "name": "",
+      "vendor": "N/A",
+      "rssi": -79,
+      "pkts": 7,
+      "seen_ms": 1999,
+      "suspicious": true,
+      "reason": "NRPA: MAC no rastreable"
+    },
+    {
+      "mac": "E8:F0:94:E9:23:2F",
+      "mac_type": "PUB",
+      "name": "DEVICE-232F",
+      "vendor": "Desconocido",
+      "rssi": -94,
+      "pkts": 6,
+      "seen_ms": 1568,
+      "suspicious": false,
+      "reason": ""
+    },
+    {
+      "mac": "0D:5C:48:8A:F2:21",
+      "mac_type": "NRPA",
+      "name": "",
+      "vendor": "N/A",
+      "rssi": -88,
+      "pkts": 1,
+      "seen_ms": 0,
+      "suspicious": true,
+      "reason": "NRPA: MAC no rastreable"
+    },
+    {
+      "mac": "CD:85:1C:1F:9E:E4",
+      "mac_type": "RND",
+      "name": "",
+      "vendor": "Apple",
+      "rssi": -84,
+      "pkts": 1,
+      "seen_ms": 0,
+      "suspicious": false,
+      "reason": ""
+    },
+    {
+      "mac": "E5:82:6D:91:C5:B1",
+      "mac_type": "RND",
+      "name": "",
+      "vendor": "Apple",
+      "rssi": -95,
+      "pkts": 1,
+      "seen_ms": 0,
+      "suspicious": false,
+      "reason": ""
+    },
+    {
+      "mac": "3B:48:ED:0B:EC:B5",
+      "mac_type": "NRPA",
+      "name": "",
+      "vendor": "N/A",
+      "rssi": -92,
+      "pkts": 2,
+      "seen_ms": 269,
+      "suspicious": true,
+      "reason": "NRPA: MAC no rastreable"
+    },
+    {
+      "mac": "69:54:9C:56:3B:FC",
+      "mac_type": "RPA",
+      "name": "",
+      "vendor": "Apple",
+      "rssi": -95,
+      "pkts": 1,
+      "seen_ms": 0,
+      "suspicious": false,
+      "reason": ""
+    },
+    {
+      "mac": "E5:92:5E:1E:6F:93",
+      "mac_type": "RND",
+      "name": "",
+      "vendor": "Apple",
+      "rssi": -43,
+      "pkts": 1,
+      "seen_ms": 0,
+      "suspicious": false,
+      "reason": ""
+    },
+    {
+      "mac": "F1:22:AB:42:7E:CB",
+      "mac_type": "RND",
+      "name": "",
+      "vendor": "Apple",
+      "rssi": -46,
+      "pkts": 1,
+      "seen_ms": 0,
+      "suspicious": false,
+      "reason": ""
+    },
+    {
+      "mac": "F4:DD:06:C8:FE:29",
+      "mac_type": "PUB",
+      "name": "",
+      "vendor": "Samsung",
+      "rssi": -100,
+      "pkts": 1,
+      "seen_ms": 0,
+      "suspicious": false,
+      "reason": ""
+    },
+    {
+      "mac": "C8:A4:2E:55:E5:CD",
+      "mac_type": "RND",
+      "name": "",
+      "vendor": "Apple",
+      "rssi": -74,
+      "pkts": 1,
+      "seen_ms": 0,
+      "suspicious": false,
+      "reason": ""
+    }
+  ],
+  "ble_spam": {
+    "duration_ms": 19727,
+    "alerts": 0,
+    "spam_pkts": 47,
+    "all_ble_pkts": 1085,
+    "last_type": "APPLE POPUP"
+  }
+}

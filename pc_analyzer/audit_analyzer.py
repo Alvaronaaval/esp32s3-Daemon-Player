@@ -13,13 +13,13 @@ import requests
 import serial
 
 # --- Configuracion por variables de entorno (nunca hardcodear claves) ---
-SERIAL_PORT = os.getenv("ESP32_PORT", "COM5")
+SERIAL_PORT = os.getenv("ESP32_PORT", "COM3")
 BAUD_RATE = int(os.getenv("ESP32_BAUD", "115200"))
 
 # Opciones: "ollama" (local, privado) o "openai" (API externa compatible)
 AI_PROVIDER = os.getenv("AI_PROVIDER", "ollama").lower()
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434/api/chat")
-AI_MODEL = os.getenv("AI_MODEL", "llama3.2")  # o "qwen2.5:7b", "gpt-4o-mini", etc.
+AI_MODEL = os.getenv("AI_MODEL", "qwen3:14b")  # o "llama3.2", "gpt-4o-mini", etc.
 AI_API_KEY = os.getenv("AI_API_KEY", "")
 OPENAI_URL = os.getenv("OPENAI_URL", "https://api.openai.com/v1/chat/completions")
 
